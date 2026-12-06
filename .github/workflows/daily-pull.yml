@@ -1,0 +1,53 @@
+name: Daily pull
+
+# Every morning at 8:00 Dhaka time (02:00 UTC). GitHub may start it a few minutes late.
+# From the phone: GitHub app → fsm-daily-pull → Actions → Daily pull → Run workflow.
+on:
+  schedule:
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write # only for the monthly keep-alive commit below
+  id-token: write # the Portal recognises this robot by GitHub's signed token
+
+concurrency:
+  group: daily-pull
+  cancel-in-progress: false
+
+jobs:
+  pull:
+    if: github.repository == 'johirulxohan9443/fsm-daily-pull'
+    runs-on: ubuntu-24.04 # Playwright 1.58.2 does not support the ubuntu-latest 26.04 image
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install browser
+        run: |
+          npm install --no-save --no-package-lock --ignore-scripts playwright@1.58.2
+          npx playwright install --with-deps chromium
+      - name: Pull Back Office and publish to the Portal
+        env:
+          BO_USERNAME: ${{ secrets.BO_USERNAME }}
+          BO_PASSWORD: ${{ secrets.BO_PASSWORD }}
+        run: node daily-pull.mjs
+      - name: Keep the data health summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: data-health
+          path: health.json
+          if-no-files-found: ignore
+          retention-days: 14
+      # GitHub pauses schedules in public repos after 60 days without activity: touch a file monthly.
+      - name: Monthly keep-alive
+        if: always() && github.event_name == 'schedule'
+        run: |
+          [ "$(TZ=Asia/Dhaka date +%d)" = "01" ] || exit 0
+          date -u +%F > .keepalive
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .keepalive && git commit -m "Keep the daily schedule active" && git push

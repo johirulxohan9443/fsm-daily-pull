@@ -1,0 +1,123 @@
+// FSM daily pull robot: every morning it signs in to the Railway Back Office, runs the
+// Portal's own "Super Pull Data" bookmark code there, and lets the Portal auto-publish.
+// The Portal recognises this robot by a GitHub-signed token for this repository's main
+// branch, so no Portal secret is stored here. The pull code itself is loaded from the
+// signed-in Portal at run time, so no company code or data lives in this public repo.
+// The logs and artifacts are public, so they show only steps, dates and counts.
+import fs from 'node:fs';
+import { chromium } from 'playwright';
+
+const PORTAL = 'https://fsm-bi-portal.johirulxohan.workers.dev';
+const BO = 'https://fsm-backoffice-web.up.railway.app';
+const { BO_USERNAME, BO_PASSWORD, ACTIONS_ID_TOKEN_REQUEST_URL, ACTIONS_ID_TOKEN_REQUEST_TOKEN } = process.env;
+
+const log = t => console.log(new Date().toISOString().slice(11, 19) + ' ' + t);
+function fail(msg) { throw new Error(msg); }
+// Public logs: keep the kind of problem, drop names and figures that follow it.
+const publicText = t => String(t || '').split(/ for | · |: (?=[A-Z][a-z]+,)/)[0].replace(/\d[\d,.]{3,}/g, '#').slice(0, 160);
+
+const browser = await chromium.launch();
+let context;
+try {
+  if (!BO_USERNAME || !BO_PASSWORD) fail('Missing BO_USERNAME or BO_PASSWORD secret (Settings → Secrets and variables → Actions).');
+  if (!ACTIONS_ID_TOKEN_REQUEST_URL) fail('GitHub did not issue a sign-in token: the workflow needs "id-token: write".');
+  const idt = await fetch(ACTIONS_ID_TOKEN_REQUEST_URL + '&audience=fsm-bi-portal', { headers: { authorization: 'bearer ' + ACTIONS_ID_TOKEN_REQUEST_TOKEN } }).then(r => r.json());
+
+  context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'en-US', timezoneId: 'Asia/Dhaka' });
+  // 1. Portal: a one-hour Owner session for this run only, and Auto Publish switched on in this browser.
+  const signIn = await context.request.post(PORTAL + '/auth/bot', { headers: { authorization: 'Bearer ' + idt.value, origin: PORTAL } });
+  if (!signIn.ok()) fail('Portal refused the robot sign-in (' + signIn.status() + ').');
+  const app = await (await context.request.get(PORTAL + '/js/app.js')).text();
+  const m = app.match(/const BM_SRC=("(?:\\.|[^"\\])*");/);
+  if (!m) fail('Could not find the Super Pull code in the Portal.');
+  const src = JSON.parse(m[1]);
+  let x = 2166136261; for (const ch of src) { x ^= ch.charCodeAt(0); x = Math.imul(x, 16777619) >>> 0; }
+  const anchor = "const pack={type:'fsm-rows',";
+  if (src.indexOf(anchor) < 0 || src.indexOf(anchor) !== src.lastIndexOf(anchor)) fail('Super Pull code changed: version anchor not found.');
+  const bookmark = src.replace(anchor, anchor + 'bmv:' + JSON.stringify(x.toString(36)) + ',');
+  await context.addInitScript(origin => { if (location.origin === origin) localStorage.setItem('fsm-autopub', '1'); }, PORTAL);
+  context.on('page', p => p.on('dialog', d => d.dismiss().catch(() => {})));
+
+  // 2. Back Office sign-in.
+  const page = await context.newPage();
+  page.on('dialog', d => d.dismiss().catch(() => {}));
+  await page.goto(BO + '/', { waitUntil: 'domcontentloaded' });
+  const password = page.locator('input[type=password]:visible').first();
+  const nav = page.locator('aside, nav').first();
+  await Promise.race([password.waitFor({ timeout: 60000 }), nav.waitFor({ timeout: 60000 })]).catch(() => {});
+  if (await password.isVisible().catch(() => false)) {
+    log('Signing in to Back Office…');
+    await page.locator('input:visible:not([type=password]):not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=button])').first().fill(BO_USERNAME);
+    await password.fill(BO_PASSWORD);
+    await password.press('Enter');
+    await password.waitFor({ state: 'hidden', timeout: 60000 }).catch(() => fail('Back Office sign-in did not finish. Check BO_USERNAME and BO_PASSWORD.'));
+  }
+  await nav.waitFor({ timeout: 60000 }).catch(() => fail('Back Office menu did not appear after sign-in.'));
+  await page.waitForTimeout(3000);
+  log('Back Office ready. Running Super Pull…');
+
+  // 3. Run the bookmark and follow its progress box until the Portal reports publication.
+  const stages = [];
+  let shown = '';
+  await page.exposeFunction('__fsmStage', t => {
+    if (!t || t === stages.at(-1)) return;
+    stages.push(t);
+    const step = (t.match(/^(Sales|Hourly|Payments|Categor\w*|Procurement[^:·]*|Stock|Customers|Extraction|Sent|Published|Opening|Navigating)/) || [''])[0];
+    if (step && step !== shown) { shown = step; log(step + (/failed|skipped/i.test(t) ? ' ⚠ ' + publicText(t) : '')); }
+    else if (/failed|skipped/i.test(t)) log('⚠ ' + publicText(t));
+  });
+  await page.evaluate(() => {
+    let last = '';
+    new MutationObserver(() => { const t = document.querySelector('#fsmSt')?.textContent || ''; if (t !== last) { last = t; window.__fsmStage(t); } })
+      .observe(document.body, { subtree: true, childList: true, characterData: true });
+  });
+  let crashed = null;
+  page.evaluate(bookmark).catch(e => { crashed = e; });
+
+  const started = Date.now();
+  let lastChange = Date.now(), seen = 0;
+  for (;;) {
+    await page.waitForTimeout(2000);
+    if (stages.length !== seen) { seen = stages.length; lastChange = Date.now(); }
+    const now = stages.at(-1) || '';
+    if (/^Published · read-back verified/.test(now) || /^No report is due/.test(now)) break;
+    if (/^(Stopped:|Pull stopped:|Portal validation failed|The Portal did not|FSM Portal did not|FSM shared storage|Popup blocked|Could not reach|Store Sales Summary was opened|No records were collected|Publication stopped)/.test(now)) fail(publicText(now));
+    if (crashed) fail('Pull code crashed: ' + publicText(crashed.message));
+    if (Date.now() - lastChange > 15 * 60e3) fail('No progress for 15 minutes.');
+    if (Date.now() - started > 50 * 60e3) fail('Pull took longer than 50 minutes.');
+  }
+  const skipped = stages.filter(t => /skipped:|failed; previous data retained/i.test(t));
+  if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, '## Daily pull\n\n**Result:** ' + (/^Published/.test(stages.at(-1)) ? 'Published' : 'Nothing new to publish') + '\n');
+  if (skipped.length) fail('Published, but some parts were skipped: ' + skipped.map(publicText).join(' | '));
+  log('Done.');
+} catch (e) {
+  console.log('::error::' + e.message);
+  process.exitCode = 1;
+} finally {
+  await writeHealth().catch(e => console.log('::warning::Data health summary unavailable: ' + publicText(e.message)));
+  await browser.close();
+}
+
+// After the run, read the published Portal data so a later check can see how fresh each
+// dataset is: health.json + the job summary (dates, row counts and status only).
+async function writeHealth() {
+  if (!context) throw Error('no browser session');
+  const get = async path => { const r = await context.request.get(PORTAL + path); if (!r.ok()) throw Error(path + ' ' + r.status()); return (await r.json()).data || {}; };
+  const [data, proc] = [await get('/api/data'), await get('/api/proc')];
+  const dhaka = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka' }).format(new Date());
+  const d = new Date(dhaka + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() - 1);
+  const expected = d.toISOString().slice(0, 10), month = expected.slice(0, 7);
+  const latest = rows => (rows || []).reduce((m, r) => Array.isArray(r) && typeof r[0] === 'string' && r[0] > m ? r[0] : m, '');
+  const day = rows => { const l = latest(rows); return { latest: l, behind: !l || l < expected }; };
+  const monthThrough = rows => { const t = (rows || []).reduce((m, r) => Array.isArray(r) && r[0] === month && typeof r[1] === 'string' && r[1] > m ? r[1] : m, ''); return { month, through: t, behind: !t || t < expected }; };
+  const health = {
+    checkedAt: new Date().toISOString(), expectedThrough: expected,
+    datasets: { dailySales: day(data.sales), hourlySales: day(data.hourly), payments: day(data.payments), categorySales: monthThrough(data.categories), vendorSales: monthThrough(proc.vendorSales) },
+    procurement: Object.fromEntries(Object.entries(proc.syncReport || {}).map(([k, v]) => [k, { status: v.status, rows: v.rows ?? null, at: v.at || '', reason: publicText(v.reason || ''), behind: v.status !== 'received' }]))
+  };
+  fs.writeFileSync('health.json', JSON.stringify(health, null, 2));
+  const rows = [...Object.entries(health.datasets), ...Object.entries(health.procurement).map(([k, v]) => ['procurement ' + k, v])]
+    .map(([k, v]) => '| ' + k + ' | ' + (v.latest ?? v.through ?? v.at ?? '') + ' | ' + (v.behind ? '⚠ behind' + (v.reason ? ': ' + v.reason : '') : 'ok') + ' |');
+  if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, ['', '### Data health (expected through ' + expected + ')', '', '| Dataset | Latest | State |', '|---|---|---|', ...rows, ''].join('\n'));
+  rows.forEach(r => log(r));
+}
