@@ -16,6 +16,10 @@ on:
         description: 'Date range end, YYYY-MM-DD (empty = same as start; at most 31 days)'
         required: false
         default: ''
+      only_new_items:
+        description: 'Type yes to read only New Item Codes (SKU creation dates), no sales pull'
+        required: false
+        default: ''
 
 permissions:
   contents: write # only for the monthly keep-alive commit below
@@ -45,6 +49,7 @@ jobs:
           BO_PASSWORD: ${{ secrets.BO_PASSWORD }}
           PULL_FROM: ${{ inputs.from }}
           PULL_TO: ${{ inputs.to }}
+          ONLY_NEW_ITEMS: ${{ inputs.only_new_items }}
         run: node daily-pull.mjs
       # Also print it, so the morning watchdog can read it from the run log (artifact downloads are blocked there).
       - name: Print the data health summary
