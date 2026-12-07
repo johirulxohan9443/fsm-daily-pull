@@ -72,6 +72,7 @@ try {
   }
   await nav.waitFor({ timeout: 60000 }).catch(() => fail('Back Office menu did not appear after sign-in.'));
   await page.waitForTimeout(3000);
+  if (process.env.ONLY_NEW_ITEMS === 'yes') await pullNewItemCodes(page); else {
   log('Back Office ready. Running ' + (range ? 'Morning Pull' : 'Super Pull') + '…');
 
   // 3. Run the bookmark and follow its progress box until the Portal reports publication.
@@ -110,6 +111,7 @@ try {
   // 4. SKU creation dates: the Report Library's "New Item Codes" only lists codes created inside the
   // chosen dates, so read the last 365 days every morning (the Portal joins 31-day windows).
   if (!range) await pullNewItemCodes(page);
+  }
   log('Done.');
 } catch (e) {
   console.log('::error::' + e.message);
@@ -144,6 +146,7 @@ async function pullNewItemCodes(page) {
     if (Date.now() - started > 20 * 60e3) fail('New Item Codes took longer than 20 minutes.');
   }
   log(status.replace(/\d[\d,]{3,}/g, '#'));
+  for (const t of await page.locator('#fxL li').allInnerTexts().catch(() => [])) if (/failed|not saved|Stopped/.test(t)) log('⚠ ' + t.replace(/\d[\d,]{3,}/g, '#').slice(0, 200));
   if (!/^Done: 1 complete/.test(status)) fail('New Item Codes was not saved completely.');
 }
 
