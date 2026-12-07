@@ -32,7 +32,7 @@ export async function audit(get, log) {
   const sum = () => new Map();
   const add = (m, k, v) => m.set(k, (m.get(k) || 0) + (Number(v) || 0));
 
-  const data = (await get('/api/data')) || {};
+  const raw = (await get('/api/data')) || {}, data = raw.data || raw; // the API wraps the published blob in {data}
   const S = data.sales || [];
   // Daily Sales: [date, store, segment, qty, salesAmt, vat, disc, ret, cogs, net, invoices, cc, name]
   const net = sum(), gross = sum(), exVat = sum(), bills = sum(), qty = sum(), outletDays = new Map();
