@@ -7,6 +7,15 @@ on:
   schedule:
     - cron: '45 1 * * *'
   workflow_dispatch:
+    inputs:
+      from:
+        description: 'Date range start, YYYY-MM-DD (leave empty for the normal full pull)'
+        required: false
+        default: ''
+      to:
+        description: 'Date range end, YYYY-MM-DD (empty = same as start; at most 31 days)'
+        required: false
+        default: ''
 
 permissions:
   contents: write # only for the monthly keep-alive commit below
@@ -34,6 +43,8 @@ jobs:
         env:
           BO_USERNAME: ${{ secrets.BO_USERNAME }}
           BO_PASSWORD: ${{ secrets.BO_PASSWORD }}
+          PULL_FROM: ${{ inputs.from }}
+          PULL_TO: ${{ inputs.to }}
         run: node daily-pull.mjs
       # Also print it, so the morning watchdog can read it from the run log (artifact downloads are blocked there).
       - name: Print the data health summary

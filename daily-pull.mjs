@@ -34,8 +34,26 @@ try {
   let x = 2166136261; for (const ch of src) { x ^= ch.charCodeAt(0); x = Math.imul(x, 16777619) >>> 0; }
   const anchor = "const pack={type:'fsm-rows',";
   if (src.indexOf(anchor) < 0 || src.indexOf(anchor) !== src.lastIndexOf(anchor)) fail('Super Pull code changed: version anchor not found.');
-  const bookmark = src.replace(anchor, anchor + 'bmv:' + JSON.stringify(x.toString(36)) + ',');
-  await context.addInitScript(origin => { if (location.origin === origin) localStorage.setItem('fsm-autopub', '1'); }, PORTAL);
+  // Optional date range (Run workflow → start / end): run the Portal's own "Morning Pull" code,
+  // which re-reads Daily Sales, Hourly Sales and Payment Methods for exactly those days.
+  const FROM = (process.env.PULL_FROM || '').trim(), TO = (process.env.PULL_TO || FROM).trim();
+  let code = src, range = null;
+  if (FROM) {
+    const ok = d => /^\d{4}-\d{2}-\d{2}$/.test(d) && !isNaN(Date.parse(d));
+    const days = Math.round((Date.parse(TO) - Date.parse(FROM)) / 864e5) + 1;
+    if (!ok(FROM) || !ok(TO) || FROM < '2026-11-01' || TO < FROM || days > 31) fail('Start / end must be YYYY-MM-DD, from 2026-11-01, end not before start, at most 31 days.');
+    const fn = app.match(/const BM_SCOPES=\[[\s\S]*?\];\n/)?.[0], sb = app.match(/function scopedBookmark\(scope\)\{[\s\S]*?\n\}\n/)?.[0];
+    if (!fn || !sb) fail('Could not find the Morning Pull code in the Portal.');
+    code = new Function('BM_SRC', fn + sb + 'return scopedBookmark("morning");')(src);
+    range = { from: FROM, to: TO };
+    log('Date range pull: ' + FROM + ' to ' + TO + ' (' + days + ' days, sales + hourly + payments).');
+  }
+  const bookmark = code.replace(anchor, anchor + 'bmv:' + JSON.stringify(x.toString(36)) + ',');
+  await context.addInitScript(([origin, range]) => {
+    if (location.origin !== origin) return;
+    localStorage.setItem('fsm-autopub', '1');
+    if (range) localStorage.setItem('fsm-morning-range', JSON.stringify(range));
+  }, [PORTAL, range]);
   context.on('page', p => p.on('dialog', d => d.dismiss().catch(() => {})));
 
   // 2. Back Office sign-in.
@@ -54,7 +72,7 @@ try {
   }
   await nav.waitFor({ timeout: 60000 }).catch(() => fail('Back Office menu did not appear after sign-in.'));
   await page.waitForTimeout(3000);
-  log('Back Office ready. Running Super Pull…');
+  log('Back Office ready. Running ' + (range ? 'Morning Pull' : 'Super Pull') + '…');
 
   // 3. Run the bookmark and follow its progress box until the Portal reports publication.
   const stages = [];
