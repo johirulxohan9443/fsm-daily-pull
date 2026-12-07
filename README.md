@@ -1,6 +1,6 @@
 # FSM daily pull robot
 
-Every morning at 8:00 Dhaka time this robot signs in to the Railway Back Office, runs the
+Every morning at 7:45 Dhaka time (done by about 8:00) this robot signs in to the Railway Back Office, runs the
 portal's Super Pull, and publishes the result to the FSM portal.
 
 - Run it now from the phone: GitHub app → this repository → **Actions** → **Daily pull** → **Run workflow**.
