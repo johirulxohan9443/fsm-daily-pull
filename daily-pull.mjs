@@ -19,7 +19,7 @@ const publicText = t => String(t || '').split(/ for | · |: (?=[A-Z][a-z]+,)/)[0
 const browser = await chromium.launch();
 let context;
 try {
-  if (!BO_USERNAME || !BO_PASSWORD) fail('Missing BO_USERNAME or BO_PASSWORD secret (Settings → Secrets and variables → Actions).');
+  if (process.env.AUDIT !== 'yes' && (!BO_USERNAME || !BO_PASSWORD)) fail('Missing BO_USERNAME or BO_PASSWORD secret (Settings → Secrets and variables → Actions).');
   if (!ACTIONS_ID_TOKEN_REQUEST_URL) fail('GitHub did not issue a sign-in token: the workflow needs "id-token: write".');
   const idt = await fetch(ACTIONS_ID_TOKEN_REQUEST_URL + '&audience=fsm-bi-portal', { headers: { authorization: 'bearer ' + ACTIONS_ID_TOKEN_REQUEST_TOKEN } }).then(r => r.json());
 
@@ -27,6 +27,13 @@ try {
   // 1. Portal: a one-hour Owner session for this run only, and Auto Publish switched on in this browser.
   const signIn = await context.request.post(PORTAL + '/auth/bot', { headers: { authorization: 'Bearer ' + idt.value, origin: PORTAL } });
   if (!signIn.ok()) fail('Portal refused the robot sign-in (' + signIn.status() + ').');
+  if (process.env.AUDIT === 'yes') { // coverage check only: no Back Office, nothing is published
+    const { audit } = await import('./data-audit.mjs');
+    const get = async path => { const r = await context.request.get(PORTAL + path); return r.ok() ? r.json() : null; };
+    const lines = await audit(get, log);
+    if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, '## Data coverage check\n\n' + lines.map(l => '- ' + l).join('\n') + '\n');
+    process.exit(0);
+  }
   const app = await (await context.request.get(PORTAL + '/js/app.js')).text();
   const m = app.match(/const BM_SRC=("(?:\\.|[^"\\])*");/);
   if (!m) fail('Could not find the Super Pull code in the Portal.');
