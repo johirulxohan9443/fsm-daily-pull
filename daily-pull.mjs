@@ -109,7 +109,7 @@ try {
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, '## Daily pull\n\n**Result:** ' + (/^Published/.test(stages.at(-1)) ? 'Published' : 'Nothing new to publish') + '\n');
   if (skipped.length) fail('Published, but some parts were skipped: ' + skipped.map(publicText).join(' | '));
   // 4. SKU creation dates: the Report Library's "New Item Codes" only lists codes created inside the
-  // chosen dates, so read the last 365 days every morning (the Portal joins 31-day windows).
+  // chosen dates, so read from 1 Nov 2026 (at most the last 365 days) every morning (the Portal joins 31-day windows).
   if (!range) await pullNewItemCodes(page);
   }
   log('Done.');
@@ -126,7 +126,9 @@ async function pullNewItemCodes(page) {
   const a = lib.indexOf('function pull(cfg){'), b = lib.indexOf('\nfunction bookmarklet(');
   if (a < 0 || b < a) fail('Could not find the Report Library pull code in the Portal.');
   const dhaka = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka' }).format(new Date());
-  const from = new Date(Date.parse(dhaka + 'T00:00:00Z') - 364 * 864e5).toISOString().slice(0, 10);
+  // Railway Back Office holds codes from 1 Nov 2026; earlier empty windows never finish loading there.
+  const yearBack = new Date(Date.parse(dhaka + 'T00:00:00Z') - 364 * 864e5).toISOString().slice(0, 10);
+  const from = yearBack > '2026-11-01' ? yearBack : '2026-11-01';
   const id = 'merchandising-new-item-codes';
   const cfg = { P: PORTAL, ids: [id], from, to: dhaka, catalog: { [id]: { id, g: 'Merchandising', r: 'New Item Codes' } } };
   log('New Item Codes (SKU creation dates): ' + from + ' to ' + dhaka + '…');
