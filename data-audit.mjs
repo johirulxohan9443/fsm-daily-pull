@@ -36,11 +36,15 @@ export async function audit(get, log) {
   const S = data.sales || [];
   // Daily Sales: [date, store, segment, qty, salesAmt, vat, disc, ret, cogs, net, invoices, cc, name]
   const net = sum(), gross = sum(), exVat = sum(), bills = sum(), qty = sum(), outletDays = new Map();
+  const manual = id => /tej|athlete|hub/i.test(String(id)); // Tej / Hub: typed in from WhatsApp, not in Back Office
+  const boNet = sum(), boExVat = sum(), boBills = sum(), boQty = sum();
+  for (const r of S) if (isDay(r[0]) && !manual(r[1])) { add(boNet, r[0], r[9]); add(boExVat, r[0], (r[9] || 0) - (r[5] || 0)); add(boBills, r[0], r[10]); add(boQty, r[0], r[3]); }
   for (const r of S) { if (!isDay(r[0])) continue; add(net, r[0], r[9]); add(gross, r[0], r[4]); add(exVat, r[0], (r[9] || 0) - (r[5] || 0)); add(bills, r[0], r[10]); add(qty, r[0], r[3]); (outletDays.get(r[0]) || outletDays.set(r[0], new Set()).get(r[0])).add(r[1]); }
   say('Checked ' + FROM + ' to ' + TO + ' (' + want.length + ' days)');
   cover('Daily Sales', [...net.keys()].filter(d => net.get(d) > 0));
   const oc = want.map(d => (outletDays.get(d) || new Set()).size);
   say('Daily Sales outlets per day: ' + want.map((d, i) => d.slice(5) + '=' + oc[i]).join(' '));
+  say('WhatsApp outlets (Tej/Hub) with sales per day: ' + want.map(d => d.slice(5) + '=' + new Set(S.filter(r => r[0] === d && manual(r[1]) && (r[9] || 0) > 0).map(r => r[1])).size).join(' '));
   const noCogs = want.filter(d => S.some(r => r[0] === d && (r[9] || 0) > 0 && typeof r[8] !== 'number'));
   say('Daily Sales days with some rows lacking cost (COGS): ' + short(noCogs));
   const budget = sum(); for (const b of data.budget || []) if (isDay(b[0])) add(budget, b[0], b[3]);
@@ -50,15 +54,20 @@ export async function audit(get, log) {
   const hNet = sum(), hB = sum(), hU = sum();
   for (const r of data.hourly || []) if (isDay(r[0])) { add(hNet, r[0], r[8]); add(hB, r[0], r[9]); add(hU, r[0], r[3]); }
   cover('Hourly Sales', [...hNet.keys()]);
-  recon('Hourly net vs Daily Sales net', hNet, net, 0.97, 1.03);
-  recon('Hourly net vs Daily Sales gross', hNet, gross, 0.97, 1.03);
-  recon('Hourly col9 vs Daily Sales invoices', hB, bills, 0.97, 1.03);
-  recon('Hourly col3 vs Daily Sales units', hU, qty, 0.97, 1.03);
+  // Hourly rows: [date, outlet, hour, bills, units, sales, disc, returns, net incl VAT, vat]
+  for (const [i, lbl] of [[3, 'bills'], [4, 'units'], [5, 'sales'], [8, 'net'], [9, 'vat']]) {
+    const m = sum(); for (const r of data.hourly || []) if (isDay(r[0])) add(m, r[0], r[i]);
+    const base = { bills: boBills, units: boQty, net: boNet, sales: boNet, vat: boNet }[lbl];
+    recon('Hourly ' + lbl + ' (col ' + i + ') vs Back-Office Daily Sales ' + (lbl === 'vat' || lbl === 'sales' ? 'net' : lbl), m, base, 0.97, 1.03);
+  }
+  const hOut = new Map(); for (const r of data.hourly || []) if (isDay(r[0])) (hOut.get(r[0]) || hOut.set(r[0], new Set()).get(r[0])).add(r[1]);
+  say('Hourly outlets per day: ' + want.map(d => d.slice(5) + '=' + (hOut.get(d) || new Set()).size).join(' '));
+  const sampleH = (data.hourly || []).find(r => isDay(r[0])); if (sampleH) say('Hourly row width ' + sampleH.length + ', numeric cols: ' + sampleH.map((v, i) => typeof v === 'number' ? i : '').filter(x => x !== '').join(','));
 
   // Payments: [date, outletName, group, method, amount]
   const pay = sum(); for (const r of data.payments || []) if (isDay(r[0])) add(pay, r[0], r[4]);
   cover('Payment Methods', [...pay.keys()]);
-  recon('Payments vs Daily Sales net', pay, net, 0.97, 1.03);
+  recon('Payments vs Back-Office Daily Sales net', pay, boNet, 0.97, 1.03);
 
   // Category Mix: [month, through, outletName, dept, cat, net, gp, qty] (month-to-date blocks)
   const catM = new Map();
@@ -66,7 +75,7 @@ export async function audit(get, log) {
   for (const m of months) {
     const c = catM.get(m);
     if (!c) { say('Category Mix ' + m + ': missing'); continue; }
-    let s = 0, sx = 0; for (const d of want) if (d.slice(0, 7) === m && d <= c.through) { s += net.get(d) || 0; sx += exVat.get(d) || 0; }
+    let s = 0, sx = 0; for (const d of want) if (d.slice(0, 7) === m && d <= c.through) { s += boNet.get(d) || 0; sx += boExVat.get(d) || 0; }
     say('Category Mix ' + m + ': through ' + c.through + ', ' + c.n + ' rows; vs Daily Sales net ' + (s ? pct(c.net / s) : '-') + ', vs net−VAT ' + (sx ? pct(c.net / sx) : '-'));
   }
 
@@ -81,11 +90,11 @@ export async function audit(get, log) {
     if (ci && Array.isArray(ci.rows)) { cDays.push(...(ci.days || [])); for (const r of ci.rows) { const d = m + '-' + String(r[0]).padStart(2, '0'); add(cust, d, (r[4] ? -1 : 1) * Math.abs(Number(r[9]) || 0)); if (!r[4]) add(custBills, d, 1); } }
   }
   cover('Item (SKU) sales, published days', iDays);
-  recon('Item net vs Daily Sales net−VAT', iNet, exVat, 0.98, 1.02);
-  recon('Item units vs Daily Sales units', iQty, qty, 0.98, 1.02);
+  recon('Item net vs Back-Office Daily Sales net−VAT', iNet, boExVat, 0.98, 1.02);
+  recon('Item units vs Back-Office Daily Sales units', iQty, boQty, 0.98, 1.02);
   cover('Customer invoices, published days', cDays);
-  recon('Invoice basket (sales−returns) vs Daily Sales net', cust, net, 0.97, 1.03);
-  recon('Invoice count vs Daily Sales invoices', custBills, bills, 0.97, 1.03);
+  recon('Invoice basket (sales−returns) vs Back-Office Daily Sales net', cust, boNet, 0.97, 1.03);
+  recon('Invoice count vs Back-Office Daily Sales invoices', custBills, boBills, 0.97, 1.03);
 
   const meta = (await get('/api/cat')) || {};
   say('Catalogue: items ' + (meta.items ?? '-') + ', tree at ' + String(meta.treeAt || '-').slice(0, 10) + ', stock at ' + String(meta.stockAt || '-').slice(0, 10) + ', SKU stock day ' + (meta.stockDay || '-') + ', customers through ' + (meta.customerThrough || '-'));
