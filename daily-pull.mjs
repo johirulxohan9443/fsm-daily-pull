@@ -107,6 +107,9 @@ try {
   const skipped = stages.filter(t => /skipped:|failed; previous data retained/i.test(t));
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, '## Daily pull\n\n**Result:** ' + (/^Published/.test(stages.at(-1)) ? 'Published' : 'Nothing new to publish') + '\n');
   if (skipped.length) fail('Published, but some parts were skipped: ' + skipped.map(publicText).join(' | '));
+  // 4. SKU creation dates: the Report Library's "New Item Codes" only lists codes created inside the
+  // chosen dates, so read the last 365 days every morning (the Portal joins 31-day windows).
+  if (!range) await pullNewItemCodes(page);
   log('Done.');
 } catch (e) {
   console.log('::error::' + e.message);
@@ -114,6 +117,34 @@ try {
 } finally {
   await writeHealth().catch(e => console.log('::warning::Data health summary unavailable: ' + publicText(e.message)));
   await browser.close();
+}
+
+async function pullNewItemCodes(page) {
+  const lib = await (await context.request.get(PORTAL + '/js/bo-library.js')).text();
+  const a = lib.indexOf('function pull(cfg){'), b = lib.indexOf('\nfunction bookmarklet(');
+  if (a < 0 || b < a) fail('Could not find the Report Library pull code in the Portal.');
+  const dhaka = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka' }).format(new Date());
+  const from = new Date(Date.parse(dhaka + 'T00:00:00Z') - 364 * 864e5).toISOString().slice(0, 10);
+  const id = 'merchandising-new-item-codes';
+  const cfg = { P: PORTAL, ids: [id], from, to: dhaka, catalog: { [id]: { id, g: 'Merchandising', r: 'New Item Codes' } } };
+  log('New Item Codes (SKU creation dates): ' + from + ' to ' + dhaka + '…');
+  let status = '', crashed = null;
+  await page.exposeFunction('__fsmLibStage', t => { status = t; });
+  await page.evaluate(() => {
+    new MutationObserver(() => { const t = document.querySelector('#fxS')?.textContent || ''; if (t) window.__fsmLibStage(t); })
+      .observe(document.body, { subtree: true, childList: true, characterData: true });
+  });
+  page.evaluate('(' + lib.slice(a, b) + ')(' + JSON.stringify(cfg) + ')').catch(e => { crashed = e; });
+  const started = Date.now();
+  for (;;) {
+    await page.waitForTimeout(2000);
+    if (/^Done:/.test(status)) break;
+    if (/^(Popup blocked|Portal handshake|Portal confirmed)/.test(status)) fail('New Item Codes: ' + publicText(status));
+    if (crashed) fail('New Item Codes pull crashed: ' + publicText(crashed.message));
+    if (Date.now() - started > 20 * 60e3) fail('New Item Codes took longer than 20 minutes.');
+  }
+  log(status.replace(/\d[\d,]{3,}/g, '#'));
+  if (!/^Done: 1 complete/.test(status)) fail('New Item Codes was not saved completely.');
 }
 
 // After the run, read the published Portal data so a later check can see how fresh each
