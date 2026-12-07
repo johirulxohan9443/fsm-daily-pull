@@ -36,7 +36,10 @@ try {
   if (src.indexOf(anchor) < 0 || src.indexOf(anchor) !== src.lastIndexOf(anchor)) fail('Super Pull code changed: version anchor not found.');
   // Optional date range (Run workflow → start / end): run the Portal's own "Morning Pull" code,
   // which re-reads Daily Sales, Hourly Sales and Payment Methods for exactly those days.
-  const FROM = (process.env.PULL_FROM || '').trim(), TO = (process.env.PULL_TO || FROM).trim();
+  // PULL_SCOPE=today-sales (the 30-minute job): only today's outlet-wise Daily Sales.
+  const TODAY_SALES = process.env.PULL_SCOPE === 'today-sales';
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka' }).format(new Date());
+  const FROM = TODAY_SALES ? today : (process.env.PULL_FROM || '').trim(), TO = TODAY_SALES ? today : (process.env.PULL_TO || FROM).trim();
   let code = src, range = null;
   if (FROM) {
     const ok = d => /^\d{4}-\d{2}-\d{2}$/.test(d) && !isNaN(Date.parse(d));
@@ -45,8 +48,13 @@ try {
     const fn = app.match(/const BM_SCOPES=\[[\s\S]*?\];\n/)?.[0], sb = app.match(/function scopedBookmark\(scope\)\{[\s\S]*?\n\}\n/)?.[0];
     if (!fn || !sb) fail('Could not find the Morning Pull code in the Portal.');
     code = new Function('BM_SRC', fn + sb + 'return scopedBookmark("morning");')(src);
+    if (TODAY_SALES) {
+      const all = "['sales','hourly','payments'].includes(k)";
+      if (code.split(all).length !== 2) fail('Morning Pull code changed: sales-only anchor not found.');
+      code = code.replace(all, "['sales'].includes(k)");
+    }
     range = { from: FROM, to: TO };
-    log('Date range pull: ' + FROM + ' to ' + TO + ' (' + days + ' days, sales + hourly + payments).');
+    log(TODAY_SALES ? 'Today\'s outlet sales only: ' + FROM : 'Date range pull: ' + FROM + ' to ' + TO + ' (' + days + ' days, sales + hourly + payments).');
   }
   const bookmark = code.replace(anchor, anchor + 'bmv:' + JSON.stringify(x.toString(36)) + ',');
   await context.addInitScript(([origin, range]) => {
@@ -117,7 +125,7 @@ try {
   console.log('::error::' + e.message);
   process.exitCode = 1;
 } finally {
-  await writeHealth().catch(e => console.log('::warning::Data health summary unavailable: ' + publicText(e.message)));
+  if (process.env.PULL_SCOPE !== 'today-sales') await writeHealth().catch(e => console.log('::warning::Data health summary unavailable: ' + publicText(e.message)));
   await browser.close();
 }
 
