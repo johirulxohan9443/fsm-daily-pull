@@ -87,7 +87,10 @@ try {
   }
   await nav.waitFor({ timeout: 60000 }).catch(() => fail('Back Office menu did not appear after sign-in.'));
   await page.waitForTimeout(3000);
-  if (process.env.ONLY_NEW_ITEMS === 'yes') await pullNewItemCodes(page); else {
+  if (process.env.PROBE === 'hourly') {
+    const y = new Date(Date.now() + 6 * 36e5 - 864e5).toISOString().slice(0, 10);
+    await (await import('./probe-hourly.mjs')).probeHourly(page, y, log);
+  } else if (process.env.ONLY_NEW_ITEMS === 'yes') await pullNewItemCodes(page); else {
   log('Back Office ready. Running ' + (range ? 'Morning Pull' : 'Super Pull') + '…');
 
   // 3. Run the bookmark and follow its progress box until the Portal reports publication.
