@@ -45,6 +45,10 @@ try {
   // which re-reads Daily Sales, Hourly Sales and Payment Methods for exactly those days.
   // PULL_SCOPE=today-sales (the 30-minute job): only today's outlet-wise Daily Sales.
   const TODAY_SALES = process.env.PULL_SCOPE === 'today-sales';
+  // STOCK_HISTORY=yes with start / end: only the Back Office stock report, once per day, so the Portal
+  // keeps each past day's opening and closing stock (it files an earlier day as history, never as live stock).
+  const STOCK_HISTORY = process.env.STOCK_HISTORY === 'yes';
+  if (STOCK_HISTORY && !(process.env.PULL_FROM || '').trim()) fail('Stock history needs a start date (and an end date).');
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka' }).format(new Date());
   const FROM = TODAY_SALES ? today : (process.env.PULL_FROM || '').trim(), TO = TODAY_SALES ? today : (process.env.PULL_TO || FROM).trim();
   let code = src, range = null;
@@ -54,21 +58,23 @@ try {
     if (!ok(FROM) || !ok(TO) || FROM < '2026-11-01' || TO < FROM || days > 31) fail('Start / end must be YYYY-MM-DD, from 2026-11-01, end not before start, at most 31 days.');
     const fn = app.match(/const BM_SCOPES=\[[\s\S]*?\];\n/)?.[0], sb = app.match(/function scopedBookmark\(scope\)\{[\s\S]*?\n\}\n/)?.[0];
     if (!fn || !sb) fail('Could not find the Morning Pull code in the Portal.');
-    code = new Function('BM_SRC', fn + sb + 'return scopedBookmark("morning");')(src);
+    code = new Function('BM_SRC', fn + sb + 'return scopedBookmark(' + JSON.stringify(STOCK_HISTORY ? 'stock' : 'morning') + ');')(src);
+    if (STOCK_HISTORY && code.split('const to=today; const scope=').length !== 2) fail('Stock pull code changed: date anchor not found.');
     if (TODAY_SALES) {
       const all = "['sales','hourly','payments'].includes(k)";
       if (code.split(all).length !== 2) fail('Morning Pull code changed: sales-only anchor not found.');
       code = code.replace(all, "['sales'].includes(k)");
     }
     range = { from: FROM, to: TO };
-    log(TODAY_SALES ? 'Today\'s outlet sales only: ' + FROM : 'Date range pull: ' + FROM + ' to ' + TO + ' (' + days + ' days, sales + hourly + payments).');
+    if (STOCK_HISTORY && TO >= today) fail('Stock history end must be before today; today\'s stock comes with the normal daily pull.');
+    log(STOCK_HISTORY ? 'Stock history: ' + FROM + ' to ' + TO + ' (' + days + ' days, stock report only).' : TODAY_SALES ? 'Today\'s outlet sales only: ' + FROM : 'Date range pull: ' + FROM + ' to ' + TO + ' (' + days + ' days, sales + hourly + payments).');
   }
   const bookmark = code.replace(anchor, anchor + 'bmv:' + JSON.stringify(x.toString(36)) + ',');
   await context.addInitScript(([origin, range]) => {
     if (location.origin !== origin) return;
     localStorage.setItem('fsm-autopub', '1');
     if (range) localStorage.setItem('fsm-morning-range', JSON.stringify(range));
-  }, [PORTAL, range]);
+  }, [PORTAL, STOCK_HISTORY ? null : range]);
   context.on('page', p => p.on('dialog', d => d.dismiss().catch(() => {})));
 
   // 2. Back Office sign-in.
@@ -91,10 +97,10 @@ try {
     const y = new Date(Date.now() + 6 * 36e5 - 864e5).toISOString().slice(0, 10);
     await (await import('./probe-hourly.mjs')).probeHourly(page, y, log);
   } else if (process.env.ONLY_NEW_ITEMS === 'yes') await pullNewItemCodes(page); else {
-  log('Back Office ready. Running ' + (range ? 'Morning Pull' : 'Super Pull') + '…');
+  log('Back Office ready. Running ' + (STOCK_HISTORY ? 'Stock history' : range ? 'Morning Pull' : 'Super Pull') + '…');
 
   // 3. Run the bookmark and follow its progress box until the Portal reports publication.
-  const stages = [];
+  let stages = [];
   let shown = '';
   await page.exposeFunction('__fsmStage', t => {
     if (!t || t === stages.at(-1)) return;
@@ -108,6 +114,10 @@ try {
     new MutationObserver(() => { const t = document.querySelector('#fsmSt')?.textContent || ''; if (t !== last) { last = t; window.__fsmStage(t); } })
       .observe(document.body, { subtree: true, childList: true, characterData: true });
   });
+  const runOnce = async bookmark => {
+  // The bookmark refuses to start while the previous run in this tab is still closing down.
+  await page.waitForFunction(() => !window.__fsmSend, null, { timeout: 120000 }).catch(() => fail('The previous pull in this tab did not finish.'));
+  stages = []; shown = '';
   let crashed = null;
   page.evaluate(bookmark).catch(e => { crashed = e; });
 
@@ -123,12 +133,20 @@ try {
     if (Date.now() - lastChange > 15 * 60e3) fail('No progress for 15 minutes.');
     if (Date.now() - started > 50 * 60e3) fail('Pull took longer than 50 minutes.');
   }
+  };
+  if (STOCK_HISTORY) {
+    for (let d = FROM; d <= TO; d = new Date(Date.parse(d + 'T00:00:00Z') + 864e5).toISOString().slice(0, 10)) {
+      log('Stock report for ' + d + '…');
+      await runOnce(bookmark.replace('const to=today; const scope=', 'const to=' + JSON.stringify(d) + '; const scope='));
+      if (!stages.some(t => /^Published/.test(t))) fail('Stock report for ' + d + ' was not published.');
+    }
+  } else await runOnce(bookmark);
   const skipped = stages.filter(t => /skipped:|failed; previous data retained/i.test(t));
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, '## Daily pull\n\n**Result:** ' + (/^Published/.test(stages.at(-1)) ? 'Published' : 'Nothing new to publish') + '\n');
   if (skipped.length) fail('Published, but some parts were skipped: ' + skipped.map(publicText).join(' | '));
   // 4. SKU creation dates: the Report Library's "New Item Codes" only lists codes created inside the
   // chosen dates, so read from 1 Nov 2026 (at most the last 365 days) every morning (the Portal joins 31-day windows).
-  if (!range) await pullNewItemCodes(page);
+  if (!range && !STOCK_HISTORY) await pullNewItemCodes(page);
   }
   log('Done.');
 } catch (e) {
