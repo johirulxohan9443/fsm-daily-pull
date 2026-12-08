@@ -1,25 +1,28 @@
 name: Today sales (every 30 min)
 
-# Only today's outlet-wise Daily Sales, every 30 minutes from 8:15 AM to 11:45 PM Dhaka
-# (02:15–17:45 UTC). Off the hour on purpose; GitHub can still start a run late or skip one.
+# Only today's outlet-wise Daily Sales, every 30 minutes (:15 and :45) from 8 AM to 11:50 PM Dhaka.
+# GitHub skips or delays most short schedules, so one run loops by itself instead: it pulls, sleeps
+# to the next :15/:45, and after ~5h40m starts a fresh run of itself (GitHub stops a job at 6 h).
+# The morning "Daily pull" starts it each day; the 8:15 schedule below is only a backup.
 # Today's figures stay "partial": reports default to yesterday; the Sales pulse page shows today.
 on:
   schedule:
-    - cron: '15,45 2-17 * * *'
+    - cron: '15 2 * * *'
   workflow_dispatch:
 
 permissions:
   id-token: write # the Portal recognises this robot by GitHub's signed token
+  actions: write # to check the full pull and to start the next run of this loop
 
 concurrency:
-  group: daily-pull # never overlaps the full morning pull
+  group: today-sales # one loop at a time; a second start waits and takes over later
   cancel-in-progress: false
 
 jobs:
   pull:
     if: github.repository == 'johirulxohan9443/fsm-daily-pull'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -29,9 +32,25 @@ jobs:
         run: |
           npm install --no-save --no-package-lock --ignore-scripts playwright@1.58.2
           npx playwright install --with-deps chromium
-      - name: Pull today's outlet sales and publish to the Portal
+      - name: Pull today's outlet sales every 30 minutes
         env:
           BO_USERNAME: ${{ secrets.BO_USERNAME }}
           BO_PASSWORD: ${{ secrets.BO_PASSWORD }}
           PULL_SCOPE: today-sales
-        run: node daily-pull.mjs
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          end=$(( $(date +%s) + 340 * 60 ))
+          while :; do
+            hm=$(TZ=Asia/Dhaka date +%H%M)
+            if [ "$hm" -lt 0800 ] || [ "$hm" -gt 2350 ]; then echo "Outside 8 AM–11:50 PM Dhaka: done for today."; exit 0; fi
+            # Don't publish at the same time as the full morning pull.
+            if [ "$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/daily-pull.yml/runs?status=in_progress" -q .total_count)" != 0 ]; then
+              echo "Full pull is running: skipping this round."
+            else
+              node daily-pull.mjs || echo "::warning::This round failed; trying again in 30 minutes."
+            fi
+            if [ "$(date +%s)" -ge "$end" ]; then gh workflow run today-sales.yml -R "$GITHUB_REPOSITORY" --ref main; echo "Handed over to a fresh run."; exit 0; fi
+            wait=$(( 1800 - ( $(date +%s) - 900 ) % 1800 ))
+            echo "Next round in $(( wait / 60 )) min."
+            sleep "$wait"
+          done
