@@ -28,6 +28,10 @@ on:
         description: 'Diagnostic: type hourly to print the Hourly Sales table layout (no pull)'
         required: false
         default: ''
+      stock_history:
+        description: 'Type yes to read only the stock report for each day from start to end (day-wise stock history; end before today, at most 31 days)'
+        required: false
+        default: ''
 
 permissions:
   contents: write # only for the monthly keep-alive commit below
@@ -42,7 +46,7 @@ jobs:
   pull:
     if: github.repository == 'johirulxohan9443/fsm-daily-pull'
     runs-on: ubuntu-24.04 # Playwright 1.58.2 does not support the ubuntu-latest 26.04 image
-    timeout-minutes: 60
+    timeout-minutes: 180 # a 31-day stock history run reads one stock report per day
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -61,6 +65,7 @@ jobs:
           ONLY_NEW_ITEMS: ${{ inputs.only_new_items }}
           AUDIT: ${{ inputs.audit }}
           PROBE: ${{ inputs.probe }}
+          STOCK_HISTORY: ${{ inputs.stock_history }}
         run: node daily-pull.mjs
       # Also print it, so the morning watchdog can read it from the run log (artifact downloads are blocked there).
       - name: Print the data health summary
@@ -85,7 +90,7 @@ jobs:
           git add .keepalive && git commit -m "Keep the daily schedule active" && git push
       # Starts (or, if it is already running, queues) the 30-minute today-sales loop for the day.
       - name: Start today's 30-minute sales loop
-        if: always()
+        if: always() && inputs.stock_history != 'yes'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run today-sales.yml -R "$GITHUB_REPOSITORY" --ref main
