@@ -66,7 +66,17 @@ jobs:
           AUDIT: ${{ inputs.audit }}
           PROBE: ${{ inputs.probe }}
           STOCK_HISTORY: ${{ inputs.stock_history }}
-        run: node daily-pull.mjs
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # GitHub sometimes starts the schedule many hours late; skip it if today's pull already succeeded.
+          if [ "${{ github.event_name }}" = schedule ]; then
+            since=$(date -u -d "$(TZ=Asia/Dhaka date +%F) 00:00 +0600" +%Y-%m-%dT%H:%M:%SZ)
+            done_today=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/daily-pull.yml/runs?status=success&created=>=$since" -q .total_count)
+            if [ "$done_today" != 0 ]; then echo "Today's pull already succeeded: skipping this late scheduled run."; exit 0; fi
+          fi
+          # Another publish in the 15 minutes this pull takes makes the Portal refuse it: run once more.
+          rc=0; node daily-pull.mjs 2>&1 | tee pull.log || rc=${PIPESTATUS[0]}
+          if [ "$rc" != 0 ] && grep -q "Another publish happened" pull.log; then echo "Someone published meanwhile: running once more."; node daily-pull.mjs; else exit "$rc"; fi
       # Also print it, so the morning watchdog can read it from the run log (artifact downloads are blocked there).
       - name: Print the data health summary
         if: always()

@@ -49,8 +49,9 @@ jobs:
             else
               node daily-pull.mjs || echo "::warning::This round failed; trying again in 30 minutes."
             fi
-            if [ "$(date +%s)" -ge "$end" ]; then gh workflow run today-sales.yml -R "$GITHUB_REPOSITORY" --ref main; echo "Handed over to a fresh run."; exit 0; fi
             wait=$(( 1800 - ( $(date +%s) - 900 ) % 1800 ))
+            # Hand over before the next round would pass the 6-hour job limit.
+            if [ $(( $(date +%s) + wait )) -ge "$end" ]; then gh workflow run today-sales.yml -R "$GITHUB_REPOSITORY" --ref main; echo "Handed over to a fresh run."; exit 0; fi
             echo "Next round in $(( wait / 60 )) min."
             sleep "$wait"
           done
