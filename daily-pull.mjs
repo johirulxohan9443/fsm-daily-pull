@@ -23,12 +23,9 @@ let context;
 try {
   if (process.env.AUDIT !== 'yes' && (!BO_USERNAME || !BO_PASSWORD)) fail('Missing BO_USERNAME or BO_PASSWORD secret (Settings → Secrets and variables → Actions).');
   if (!ACTIONS_ID_TOKEN_REQUEST_URL) fail('GitHub did not issue a sign-in token: the workflow needs "id-token: write".');
-  const idt = await fetch(ACTIONS_ID_TOKEN_REQUEST_URL + '&audience=fsm-bi-portal', { headers: { authorization: 'bearer ' + ACTIONS_ID_TOKEN_REQUEST_TOKEN } }).then(r => r.json());
-
   context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'en-US', timezoneId: 'Asia/Dhaka' });
   // 1. Portal: a one-hour Owner session for this run only, and Auto Publish switched on in this browser.
-  const signIn = await context.request.post(PORTAL + '/auth/bot', { headers: { authorization: 'Bearer ' + idt.value, origin: PORTAL } });
-  if (!signIn.ok()) fail('Portal refused the robot sign-in (' + signIn.status() + ').');
+  await portalSignIn();
   if (process.env.AUDIT === 'yes') { // coverage check only: no Back Office, nothing is published
     const { audit } = await import('./data-audit.mjs');
     const get = async path => { const r = await context.request.get(PORTAL + path); return r.ok() ? r.json() : null; };
@@ -98,6 +95,11 @@ try {
   if (process.env.PROBE === 'hourly') {
     const y = new Date(Date.now() + 6 * 36e5 - 864e5).toISOString().slice(0, 10);
     await (await import('./probe-hourly.mjs')).probeHourly(page, y, log);
+  } else if (process.env.PROBE === 'library') {
+    const { catalog } = await libraryCode(page), from = (process.env.PULL_FROM || '').trim() || '2026-11-01';
+    const to = new Date(Math.min(Date.parse(from) + 30 * 864e5, Date.now() + 6 * 36e5 - 864e5)).toISOString().slice(0, 10);
+    const reps = (process.env.LIBRARY_ONLY || '').split(/[\s,]+/).filter(id => catalog[id]).map(id => catalog[id]);
+    await (await import('./probe-library.mjs')).probeLibrary(page, reps, from, to, log);
   } else if (process.env.ONLY_NEW_ITEMS === 'yes') await pullNewItemCodes(page);
   else if (process.env.LIBRARY === 'yes') await pullLibrary(page); else {
   log('Back Office ready. Running ' + (STOCK_HISTORY ? 'Stock history' : range ? 'Morning Pull' : 'Super Pull') + '…');
@@ -160,6 +162,15 @@ try {
   await browser.close();
 }
 
+// The Portal gives the robot a one-hour Owner session; long Library runs sign in again before it ends.
+let signedAt = 0;
+async function portalSignIn() {
+  const idt = await fetch(ACTIONS_ID_TOKEN_REQUEST_URL + '&audience=fsm-bi-portal', { headers: { authorization: 'bearer ' + ACTIONS_ID_TOKEN_REQUEST_TOKEN } }).then(r => r.json());
+  const signIn = await context.request.post(PORTAL + '/auth/bot', { headers: { authorization: 'Bearer ' + idt.value, origin: PORTAL } });
+  if (!signIn.ok()) fail('Portal refused the robot sign-in (' + signIn.status() + ').');
+  signedAt = Date.now();
+}
+
 // The Portal's Report Library pull code (js/bo-library.js), loaded at run time like the Super Pull.
 async function libraryCode(page) {
   if (libCode) return libCode;
@@ -180,6 +191,7 @@ async function libraryCode(page) {
 async function libraryReport(page, id, from, to, maxMin) {
   const { pull, catalog } = await libraryCode(page);
   if (!catalog[id]) fail('Report Library has no report ' + id + '.');
+  if (Date.now() - signedAt > (60 - maxMin - 5) * 60e3) await portalSignIn(); // the session must outlast this report
   await page.waitForFunction(() => !window.__fsmLib, null, { timeout: 120000 }).catch(() => fail('The previous Library pull in this tab did not finish.'));
   await page.evaluate(() => document.querySelectorAll('#fxS').forEach(e => e.parentElement.remove())); // the next status box must be the only one
   libStatus = '';
