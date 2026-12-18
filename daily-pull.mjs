@@ -95,6 +95,11 @@ try {
   if (process.env.PROBE === 'hourly') {
     const y = new Date(Date.now() + 6 * 36e5 - 864e5).toISOString().slice(0, 10);
     await (await import('./probe-hourly.mjs')).probeHourly(page, y, log);
+  } else if (process.env.PROBE === 'library') {
+    const { catalog } = await libraryCode(page), from = (process.env.PULL_FROM || '').trim() || '2026-11-01';
+    const to = new Date(Math.min(Date.parse(from) + 30 * 864e5, Date.now() + 6 * 36e5 - 864e5)).toISOString().slice(0, 10);
+    const reps = (process.env.LIBRARY_ONLY || '').split(/[\s,]+/).filter(id => catalog[id]).map(id => catalog[id]);
+    await (await import('./probe-library.mjs')).probeLibrary(page, reps, from, to, log);
   } else if (process.env.ONLY_NEW_ITEMS === 'yes') await pullNewItemCodes(page);
   else if (process.env.LIBRARY === 'yes') await pullLibrary(page); else {
   log('Back Office ready. Running ' + (STOCK_HISTORY ? 'Stock history' : range ? 'Morning Pull' : 'Super Pull') + '…');
