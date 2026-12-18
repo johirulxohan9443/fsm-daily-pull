@@ -17,7 +17,7 @@ function fail(msg) { throw new Error(msg); }
 const publicText = t => String(t || '').split(/ for | · |: (?=[A-Z][a-z]+,)/)[0].replace(/\d[\d,.]{3,}/g, '#').slice(0, 160);
 
 // Declared before the main block runs (top-level await reaches the library helpers first).
-let libCode = null, libStatus = '';
+let libCode = null, libStatus = '', signedAt = 0;
 const browser = await chromium.launch();
 let context;
 try {
@@ -163,7 +163,6 @@ try {
 }
 
 // The Portal gives the robot a one-hour Owner session; long Library runs sign in again before it ends.
-let signedAt = 0;
 async function portalSignIn() {
   const idt = await fetch(ACTIONS_ID_TOKEN_REQUEST_URL + '&audience=fsm-bi-portal', { headers: { authorization: 'bearer ' + ACTIONS_ID_TOKEN_REQUEST_TOKEN } }).then(r => r.json());
   const signIn = await context.request.post(PORTAL + '/auth/bot', { headers: { authorization: 'Bearer ' + idt.value, origin: PORTAL } });
