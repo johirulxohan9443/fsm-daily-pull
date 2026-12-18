@@ -42,9 +42,14 @@ jobs:
           end=$(( $(date +%s) + 340 * 60 ))
           while :; do
             hm=$(TZ=Asia/Dhaka date +%H%M)
-            if [ "$hm" -lt 0800 ] || [ "$hm" -gt 2350 ]; then echo "Outside 8 AM–11:50 PM Dhaka: done for today."; exit 0; fi
+            if [ "$hm" -lt 0800 ] || [ "$hm" -gt 2350 ]; then
+              # The day is over: refresh every Report Library report through it overnight, before the 7:45 pull.
+              if [ "$hm" -lt 0300 ]; then gh workflow run daily-pull.yml -R "$GITHUB_REPOSITORY" --ref main -f library=yes; echo "Started the overnight Report Library pull."; fi
+              echo "Outside 8 AM–11:50 PM Dhaka: done for today."; exit 0
+            fi
             # Don't publish at the same time as the full morning pull.
-            if [ "$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/daily-pull.yml/runs?status=in_progress" -q .total_count)" != 0 ]; then
+            # (A Report Library run publishes elsewhere, so it does not count.)
+            if [ "$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/daily-pull.yml/runs?status=in_progress" -q '[.workflow_runs[] | select(.display_title != "Report Library")] | length')" != 0 ]; then
               echo "Full pull is running: skipping this round."
             else
               node daily-pull.mjs || echo "::warning::This round failed; trying again in 30 minutes."

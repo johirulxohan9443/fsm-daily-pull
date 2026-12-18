@@ -96,7 +96,8 @@ try {
   if (process.env.PROBE === 'hourly') {
     const y = new Date(Date.now() + 6 * 36e5 - 864e5).toISOString().slice(0, 10);
     await (await import('./probe-hourly.mjs')).probeHourly(page, y, log);
-  } else if (process.env.ONLY_NEW_ITEMS === 'yes') await pullNewItemCodes(page); else {
+  } else if (process.env.ONLY_NEW_ITEMS === 'yes') await pullNewItemCodes(page);
+  else if (process.env.LIBRARY === 'yes') await pullLibrary(page); else {
   log('Back Office ready. Running ' + (STOCK_HISTORY ? 'Stock history' : range ? 'Morning Pull' : 'Super Pull') + '…');
 
   // 3. Run the bookmark and follow its progress box until the Portal reports publication.
@@ -157,35 +158,77 @@ try {
   await browser.close();
 }
 
-async function pullNewItemCodes(page) {
+// The Portal's Report Library pull code (js/bo-library.js), loaded at run time like the Super Pull.
+let libCode = null, libStatus = '';
+async function libraryCode(page) {
+  if (libCode) return libCode;
   const lib = await (await context.request.get(PORTAL + '/js/bo-library.js')).text();
   const a = lib.indexOf('function pull(cfg){'), b = lib.indexOf('\nfunction bookmarklet(');
-  if (a < 0 || b < a) fail('Could not find the Report Library pull code in the Portal.');
-  const dhaka = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka' }).format(new Date());
-  // Railway Back Office holds codes from 1 Nov 2026; earlier empty windows never finish loading there.
-  const yearBack = new Date(Date.parse(dhaka + 'T00:00:00Z') - 364 * 864e5).toISOString().slice(0, 10);
-  const from = yearBack > '2026-11-01' ? yearBack : '2026-11-01';
-  const id = 'merchandising-new-item-codes';
-  const cfg = { P: PORTAL, ids: [id], from, to: dhaka, catalog: { [id]: { id, g: 'Merchandising', r: 'New Item Codes' } } };
-  log('New Item Codes (SKU creation dates): ' + from + ' to ' + dhaka + '…');
-  let status = '', crashed = null;
-  await page.exposeFunction('__fsmLibStage', t => { status = t; });
+  const g = lib.indexOf('const GROUPS='), c = lib.indexOf('const byId='), h = lib.match(/const HEAVY=new Set\(\[[^\]]*\]\);/)?.[0];
+  if (a < 0 || b < a || g < 0 || c < g || !h) fail('Could not find the Report Library pull code in the Portal.');
+  const { CATALOG, HEAVY } = new Function(lib.slice(g, c) + h + 'return {CATALOG,HEAVY};')();
+  await page.exposeFunction('__fsmLibStage', t => { libStatus = t; });
   await page.evaluate(() => {
     new MutationObserver(() => { const t = document.querySelector('#fxS')?.textContent || ''; if (t) window.__fsmLibStage(t); })
       .observe(document.body, { subtree: true, childList: true, characterData: true });
   });
-  page.evaluate('(' + lib.slice(a, b) + ')(' + JSON.stringify(cfg) + ')').catch(e => { crashed = e; });
+  return libCode = { pull: lib.slice(a, b), catalog: Object.fromEntries(CATALOG.map(r => [r.id, { id: r.id, g: r.g, r: r.r }])), heavy: HEAVY };
+}
+
+// Runs one Library report and returns 'complete', 'incomplete' or 'failed' (public log: name, dates, state).
+async function libraryReport(page, id, from, to, maxMin) {
+  const { pull, catalog } = await libraryCode(page);
+  if (!catalog[id]) fail('Report Library has no report ' + id + '.');
+  await page.waitForFunction(() => !window.__fsmLib, null, { timeout: 120000 }).catch(() => fail('The previous Library pull in this tab did not finish.'));
+  await page.evaluate(() => document.querySelectorAll('#fxS').forEach(e => e.parentElement.remove())); // the next status box must be the only one
+  libStatus = '';
+  let crashed = null;
+  page.evaluate('(' + pull + ')(' + JSON.stringify({ P: PORTAL, ids: [id], from, to, catalog: { [id]: catalog[id] } }) + ')').catch(e => { crashed = e; });
   const started = Date.now();
   for (;;) {
     await page.waitForTimeout(2000);
-    if (/^Done:/.test(status)) break;
-    if (/^(Popup blocked|Portal handshake|Portal confirmed)/.test(status)) fail('New Item Codes: ' + publicText(status));
-    if (crashed) fail('New Item Codes pull crashed: ' + publicText(crashed.message));
-    if (Date.now() - started > 20 * 60e3) fail('New Item Codes took longer than 20 minutes.');
+    if (/^Done:/.test(libStatus)) break;
+    if (/^(Popup blocked|Portal handshake|Portal confirmed)/.test(libStatus)) fail(catalog[id].r + ': ' + publicText(libStatus));
+    if (crashed) { log('⚠ ' + catalog[id].r + ': pull code crashed: ' + publicText(crashed.message)); return 'failed'; }
+    if (Date.now() - started > maxMin * 60e3) { log('⚠ ' + catalog[id].r + ': took longer than ' + maxMin + ' minutes.'); return 'failed'; }
   }
-  log(status.replace(/\d[\d,]{3,}/g, '#'));
-  for (const t of await page.locator('#fxL li').allInnerTexts().catch(() => [])) if (/failed|not saved|Stopped/.test(t)) log('⚠ ' + t.replace(/\d[\d,]{3,}/g, '#').slice(0, 200));
-  if (!/^Done: 1 complete/.test(status)) fail('New Item Codes was not saved completely.');
+  const lines = await page.locator('#fxL li').allInnerTexts().catch(() => []);
+  for (const p of context.pages()) if (p !== page) await p.close().catch(() => {}); // each run opens a Portal tab
+  const state = /^Done: 1 complete/.test(libStatus) ? 'complete' : /^Done: 0 complete, 1 incomplete/.test(libStatus) ? 'incomplete' : 'failed';
+  log((state === 'complete' ? '' : '⚠ ') + catalog[id].r + ' (' + (from || 'current') + (from ? ' to ' + to : '') + '): ' + (lines.at(-1) || libStatus).replace(/^[^:]*: /, '').slice(0, 160));
+  return state;
+}
+
+async function pullNewItemCodes(page) {
+  const dhaka = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka' }).format(new Date());
+  // Railway Back Office holds codes from 1 Nov 2026; earlier empty windows never finish loading there.
+  const yearBack = new Date(Date.parse(dhaka + 'T00:00:00Z') - 364 * 864e5).toISOString().slice(0, 10);
+  const from = yearBack > '2026-11-01' ? yearBack : '2026-11-01';
+  log('New Item Codes (SKU creation dates): ' + from + ' to ' + dhaka + '…');
+  if (await libraryReport(page, 'merchandising-new-item-codes', from, dhaka, 20) !== 'complete') fail('New Item Codes was not saved completely.');
+}
+
+// Every Report Library report, so it no longer needs a laptop: 1 Nov 2026 (or the start date) to yesterday.
+// Heavy reports (tens of thousands of rows a week) read only their last 7 days: the Portal keeps at most
+// 120,000 rows per report. One report per run of the Library code, as each run stops itself after 45 minutes.
+async function pullLibrary(page) {
+  const dhaka = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka' }).format(new Date());
+  const day = (d, n) => new Date(Date.parse(d + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10);
+  const to = (process.env.PULL_TO || '').trim() || day(dhaka, -1), from = (process.env.PULL_FROM || '').trim() || '2026-11-01';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || to < from || to >= dhaka) fail('Library start / end must be YYYY-MM-DD, end before today.');
+  const { catalog, heavy } = await libraryCode(page);
+  heavy.add('sales-lot-margin'); // about 4,000 rows a day, not yet in the Portal's heavy list
+  const only = (process.env.LIBRARY_ONLY || '').split(/[\s,]+/).filter(Boolean);
+  const ids = Object.keys(catalog).filter(id => !only.length || only.includes(id));
+  log('Report Library: ' + ids.length + ' reports, ' + from + ' to ' + to + ' (heavy reports: last 7 days).');
+  const tally = { complete: 0, incomplete: 0, failed: 0 };
+  for (const id of ids) {
+    const f = heavy.has(id) && day(to, -6) > from ? day(to, -6) : from;
+    tally[await libraryReport(page, id, f, to, 40)]++;
+  }
+  log('Report Library done: ' + tally.complete + ' complete, ' + tally.incomplete + ' incomplete, ' + tally.failed + ' failed.');
+  if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, '## Report Library\n\n' + tally.complete + ' complete, ' + tally.incomplete + ' incomplete, ' + tally.failed + ' failed (' + from + ' to ' + to + ')\n');
+  if (tally.failed) fail(tally.failed + ' Report Library reports were not saved; their previous copies are kept.');
 }
 
 // After the run, read the published Portal data so a later check can see how fresh each
