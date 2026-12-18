@@ -87,7 +87,7 @@ jobs:
             if [ "$done_today" != 0 ]; then echo "Today's pull already succeeded: skipping this late scheduled run."; exit 0; fi
           fi
           # Another publish in the 15 minutes this pull takes makes the Portal refuse it: run once more.
-          rc=0; node daily-pull.mjs 2>&1 | tee pull.log || rc=${PIPESTATUS[0]}
+          node daily-pull.mjs 2>&1 | tee pull.log; rc=${PIPESTATUS[0]}  # tee hides the exit code without this
           if [ "$rc" != 0 ] && grep -q "Another publish happened" pull.log; then echo "Someone published meanwhile: running once more."; node daily-pull.mjs; else exit "$rc"; fi
       # Also print it, so the morning watchdog can read it from the run log (artifact downloads are blocked there).
       - name: Print the data health summary

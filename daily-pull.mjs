@@ -16,6 +16,8 @@ function fail(msg) { throw new Error(msg); }
 // Public logs: keep the kind of problem, drop names and figures that follow it.
 const publicText = t => String(t || '').split(/ for | · |: (?=[A-Z][a-z]+,)/)[0].replace(/\d[\d,.]{3,}/g, '#').slice(0, 160);
 
+// Declared before the main block runs (top-level await reaches the library helpers first).
+let libCode = null, libStatus = '';
 const browser = await chromium.launch();
 let context;
 try {
@@ -159,7 +161,6 @@ try {
 }
 
 // The Portal's Report Library pull code (js/bo-library.js), loaded at run time like the Super Pull.
-let libCode = null, libStatus = '';
 async function libraryCode(page) {
   if (libCode) return libCode;
   const lib = await (await context.request.get(PORTAL + '/js/bo-library.js')).text();
