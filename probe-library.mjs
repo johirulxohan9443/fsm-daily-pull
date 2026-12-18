@@ -34,7 +34,9 @@ export async function probeLibrary(page, reports, from, to, log) {
       out.push('Pager: ' + [...main().querySelectorAll('.sdt-footer,.sdt-pager,.ins-pager')].map(txt).join(' | '));
       out.push('Headings: ' + [...main().querySelectorAll('h1,h2,h3,h4')].filter(e => e.offsetParent).map(e => txt(e).slice(0, 40)).slice(0, 10).join(' | '));
       out.push('Notices: ' + [...main().querySelectorAll('p,div,span')].filter(e => e.offsetParent && !e.children.length && /\b(no |nothing|empty|error|failed|select|choose|timed? ?out)/i.test(txt(e)) && txt(e).length < 90).map(e => txt(e)).slice(0, 8).join(' | '));
-      out.push('Buttons: ' + [...main().querySelectorAll('button')].filter(b => b.offsetParent).map(b => txt(b).slice(0, 20)).filter(Boolean).slice(0, 25).join(' | '));
+      const own = e => e.offsetParent && !e.closest('[role=tab],[role=tablist],aside,select,table');
+      out.push('Buttons: ' + [...main().querySelectorAll('button')].filter(b => own(b) && b.getAttribute('role') !== 'tab').map(b => txt(b).slice(0, 20) || b.title || b.getAttribute('aria-label') || '?').slice(0, 25).join(' | '));
+      out.push('Labels / texts: ' + [...main().querySelectorAll('label,legend,p,span,div,small,strong')].filter(e => own(e) && !e.children.length && txt(e).length > 1 && txt(e).length < 70).map(txt).filter((t, i, a) => a.indexOf(t) === i).slice(0, 20).join(' | '));
       return out;
     }, { rep, from, to });
     log('— ' + rep.r + ' (' + rep.g + ')');
