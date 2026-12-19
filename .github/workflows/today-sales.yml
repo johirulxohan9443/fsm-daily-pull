@@ -44,7 +44,9 @@ jobs:
             hm=$(TZ=Asia/Dhaka date +%H%M)
             if [ "$hm" -lt 0800 ] || [ "$hm" -gt 2350 ]; then
               # The day is over: refresh every Report Library report through it overnight, before the 7:45 pull.
-              if [ "$hm" -lt 0300 ]; then gh workflow run daily-pull.yml -R "$GITHUB_REPOSITORY" --ref main -f library=yes; echo "Started the overnight Report Library pull."; fi
+              # Two loop runs can both reach this point (one hands over to the next): start it only once a night.
+              recent=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/daily-pull.yml/runs?created=>=$(date -u -d '-6 hours' +%Y-%m-%dT%H:%M:%SZ)" -q '[.workflow_runs[] | select(.display_title == "Report Library")] | length')
+              if [ "$hm" -lt 0300 ] && [ "$recent" = 0 ]; then gh workflow run daily-pull.yml -R "$GITHUB_REPOSITORY" --ref main -f library=yes; echo "Started the overnight Report Library pull."; fi
               echo "Outside 8 AM–11:50 PM Dhaka: done for today."; exit 0
             fi
             # Don't publish at the same time as the full morning pull.
