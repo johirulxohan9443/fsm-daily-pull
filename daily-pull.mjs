@@ -229,13 +229,14 @@ async function pullLibrary(page) {
   const to = (process.env.PULL_TO || '').trim() || day(dhaka, -1), from = (process.env.PULL_FROM || '').trim() || '2026-11-01';
   if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || to < from || to >= dhaka) fail('Library start / end must be YYYY-MM-DD, end before today.');
   const { catalog, heavy } = await libraryCode(page);
-  heavy.add('sales-lot-margin'); // about 4,000 rows a day, not yet in the Portal's heavy list
   const only = (process.env.LIBRARY_ONLY || '').split(/[\s,]+/).filter(Boolean);
   const ids = Object.keys(catalog).filter(id => !only.length || only.includes(id));
   log('Report Library: ' + ids.length + ' reports, ' + from + ' to ' + to + ' (heavy reports: last 7 days).');
   const tally = { complete: 0, incomplete: 0, failed: 0 };
   for (const id of ids) {
-    const f = heavy.has(id) && day(to, -6) > from ? day(to, -6) : from;
+    // Lot Margin (~10,500 rows a day) never finishes loading for 7 days in the Back Office: read only the last day.
+    const back = id === 'sales-lot-margin' ? 0 : heavy.has(id) ? 6 : null;
+    const f = back !== null && day(to, -back) > from ? day(to, -back) : from;
     tally[await libraryReport(page, id, f, to, 40)]++;
   }
   log('Report Library done: ' + tally.complete + ' complete, ' + tally.incomplete + ' incomplete, ' + tally.failed + ' failed.');
