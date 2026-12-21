@@ -189,25 +189,27 @@ async function libraryCode(page) {
 // Runs one Library report and returns 'complete', 'incomplete' or 'failed' (public log: name, dates, state).
 async function libraryReport(page, id, from, to, maxMin) {
   const { pull, catalog } = await libraryCode(page);
-  if (!catalog[id]) fail('Report Library has no report ' + id + '.');
+  // "<id>--<start date>" is one half-month part of a heavy report's history: same Back Office tab, own record.
+  const base = id.replace(/--\d{4}-\d{2}-\d{2}$/, ''), rep = catalog[id] || (catalog[base] && { ...catalog[base], id });
+  if (!rep) fail('Report Library has no report ' + id + '.');
   if (Date.now() - signedAt > (60 - maxMin - 5) * 60e3) await portalSignIn(); // the session must outlast this report
   await page.waitForFunction(() => !window.__fsmLib, null, { timeout: 120000 }).catch(() => fail('The previous Library pull in this tab did not finish.'));
   await page.evaluate(() => document.querySelectorAll('#fxS').forEach(e => e.parentElement.remove())); // the next status box must be the only one
   libStatus = '';
   let crashed = null;
-  page.evaluate('(' + pull + ')(' + JSON.stringify({ P: PORTAL, ids: [id], from, to, catalog: { [id]: catalog[id] } }) + ')').catch(e => { crashed = e; });
+  page.evaluate('(' + pull + ')(' + JSON.stringify({ P: PORTAL, ids: [id], from, to, catalog: { [id]: rep } }) + ')').catch(e => { crashed = e; });
   const started = Date.now();
   for (;;) {
     await page.waitForTimeout(2000);
     if (/^Done:/.test(libStatus)) break;
-    if (/^(Popup blocked|Portal handshake|Portal confirmed)/.test(libStatus)) fail(catalog[id].r + ': ' + publicText(libStatus));
-    if (crashed) { log('⚠ ' + catalog[id].r + ': pull code crashed: ' + publicText(crashed.message)); return 'failed'; }
-    if (Date.now() - started > maxMin * 60e3) { log('⚠ ' + catalog[id].r + ': took longer than ' + maxMin + ' minutes.'); return 'failed'; }
+    if (/^(Popup blocked|Portal handshake|Portal confirmed)/.test(libStatus)) fail(rep.r + ': ' + publicText(libStatus));
+    if (crashed) { log('⚠ ' + rep.r + ': pull code crashed: ' + publicText(crashed.message)); return 'failed'; }
+    if (Date.now() - started > maxMin * 60e3) { log('⚠ ' + rep.r + ': took longer than ' + maxMin + ' minutes.'); return 'failed'; }
   }
   const lines = await page.locator('#fxL li').allInnerTexts().catch(() => []);
   for (const p of context.pages()) if (p !== page) await p.close().catch(() => {}); // each run opens a Portal tab
   const state = /^Done: 1 complete/.test(libStatus) ? 'complete' : /^Done: 0 complete, 1 incomplete/.test(libStatus) ? 'incomplete' : 'failed';
-  log((state === 'complete' ? '' : '⚠ ') + catalog[id].r + ' (' + (from || 'current') + (from ? ' to ' + to : '') + '): ' + (lines.at(-1) || libStatus).replace(/^[^:]*: /, '').slice(0, 160));
+  log((state === 'complete' ? '' : '⚠ ') + rep.r + ' (' + (from || 'current') + (from ? ' to ' + to : '') + '): ' + (lines.at(-1) || libStatus).replace(/^[^:]*: /, '').slice(0, 160));
   return state;
 }
 
@@ -239,6 +241,28 @@ async function pullLibrary(page) {
     const f = back !== null && day(to, -back) > from ? day(to, -back) : from;
     tally[await libraryReport(page, id, f, to, 40)]++;
   }
+  // Heavy reports' history from the start date, one record per half month (each fits the 120,000-row limit).
+  // A closed, complete part is kept; parts touching the last 7 days are read again. Lot Margin (~10,500 rows
+  // a day) is left out: a half month would not fit. Parts not reached in time are read on the next run.
+  const saved = await (await context.request.get(PORTAL + '/api/bo')).json().then(j => j.reports || {}, () => ({}));
+  const parts = [];
+  for (let m = from.slice(0, 7); m <= to.slice(0, 7); m = day(m + '-28', 4).slice(0, 7)) {
+    const end = day(day(m + '-28', 4).slice(0, 7) + '-01', -1);
+    for (const [a, b] of [[m + '-01', m + '-15'], [m + '-16', end]]) {
+      const f = a < from ? from : a, t = b > to ? to : b;
+      if (f <= t) parts.push([f, t, b]);
+    }
+  }
+  let history = 0;
+  heavyHistory: for (const id of ids.filter(id => heavy.has(id) && id !== 'sales-lot-margin')) {
+    for (const [f, t, end] of parts) {
+      const pid = id + '--' + f, had = saved[pid];
+      if (had?.complete && had.from === f && had.to === end && end < day(to, -7)) continue;
+      if (process.uptime() > 240 * 60) { log('Report Library: time is up; the remaining history parts are read on the next run.'); break heavyHistory; }
+      tally[await libraryReport(page, pid, f, t, 40)]++; history++;
+    }
+  }
+  log('Report Library history: ' + history + ' half-month parts read.');
   log('Report Library done: ' + tally.complete + ' complete, ' + tally.incomplete + ' incomplete, ' + tally.failed + ' failed.');
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, '## Report Library\n\n' + tally.complete + ' complete, ' + tally.incomplete + ' incomplete, ' + tally.failed + ' failed (' + from + ' to ' + to + ')\n');
   if (tally.failed) fail(tally.failed + ' Report Library reports were not saved; their previous copies are kept.');
