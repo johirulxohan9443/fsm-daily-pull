@@ -49,7 +49,8 @@ try {
   const STOCK_HISTORY = process.env.STOCK_HISTORY === 'yes';
   if (STOCK_HISTORY && !(process.env.PULL_FROM || '').trim()) fail('Stock history needs a start date (and an end date).');
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka' }).format(new Date());
-  const FROM = TODAY_SALES ? today : (process.env.PULL_FROM || '').trim(), TO = TODAY_SALES ? today : (process.env.PULL_TO || FROM).trim();
+  const TEST_READ = process.env.TEST_READ === 'yes'; // reads and compares only, see test-read.mjs
+  const FROM = TEST_READ ? '' : TODAY_SALES ? today : (process.env.PULL_FROM || '').trim(), TO = TODAY_SALES ? today : (process.env.PULL_TO || FROM).trim();
   let code = src, range = null;
   if (FROM) {
     const ok = d => /^\d{4}-\d{2}-\d{2}$/.test(d) && !isNaN(Date.parse(d));
@@ -80,7 +81,34 @@ try {
   const page = await context.newPage();
   page.on('dialog', d => d.dismiss().catch(() => {}));
   await openBackOffice(page);
-  if (process.env.PROBE === 'hourly') {
+  if (TEST_READ) {
+    const from = (process.env.PULL_FROM || '').trim(), to = (process.env.PULL_TO || from).trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || to < from || from.slice(0, 7) !== to.slice(0, 7) || to >= today) fail('Test read needs start and end (YYYY-MM-DD) inside one month, before today.');
+    const { testCode, compare } = await import('./test-read.mjs'), packs = {};
+    const scoped = new Function('BM_SRC', app.match(/const BM_SCOPES=\[[\s\S]*?\];\n/)?.[0] + app.match(/function scopedBookmark\(scope\)\{[\s\S]*?\n\}\n/)?.[0] + 'return scopedBookmark;')(src);
+    for (const scope of ['morning', 'items', 'customers']) {
+      log('Test read, nothing is sent: ' + scope + ' ' + from + ' to ' + to + '…');
+      await portalSignIn(); // each part can take most of the one-hour session
+      let crashed = null;
+      await page.evaluate(() => { delete window.__fsmPack; });
+      page.evaluate(testCode(scoped(scope), scope, from, to)).catch(e => { crashed = e; });
+      const t0 = Date.now(), text = () => page.evaluate(() => document.querySelector('#fsmSt')?.textContent || '');
+      let status = '';
+      while (!/^(Test read finished|Stopped:|Pull stopped:|Popup blocked|Set a valid|FSM |No report)/.test(status) && !crashed && Date.now() - t0 < 60 * 60e3) {
+        await page.waitForTimeout(2000);
+        const now = await text(); if (now !== status && /skipped|failed/i.test(now)) log('⚠ ' + publicText(now)); status = now;
+      }
+      if (/^Test read finished/.test(status)) { packs[scope] = await page.evaluate(() => window.__fsmPack); await page.waitForFunction(() => !window.__fsmSend, null, { timeout: 60000 }); }
+      else { log('⚠ ' + scope + ' did not finish: ' + publicText(crashed?.message || status)); if (await page.evaluate(() => !!window.__fsmSend)) await openBackOffice(page); }
+      for (const p of context.pages()) if (p !== page) await p.close().catch(() => {});
+    }
+    await portalSignIn();
+    const get = async path => { const r = await context.request.get(PORTAL + path); return r.ok() ? r.json() : null; };
+    const base = (await get('/api/data'))?.data, m = from.slice(0, 7);
+    if (!base) fail('Could not read the published data to compare with.');
+    compare(packs, base, { [m]: (await get('/api/cat?part=month&m=' + m)) || { m, outlets: [], rows: [] } }, from, to).forEach(log);
+    if (Object.keys(packs).length < 3) fail('Some parts of the test read did not finish.');
+  } else if (process.env.PROBE === 'hourly') {
     const y = new Date(Date.now() + 6 * 36e5 - 864e5).toISOString().slice(0, 10);
     await (await import('./probe-hourly.mjs')).probeHourly(page, y, log);
   } else if (process.env.PROBE === 'library') {
