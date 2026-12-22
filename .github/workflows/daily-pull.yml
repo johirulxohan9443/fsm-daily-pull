@@ -23,7 +23,7 @@ on:
         required: false
         default: ''
       audit:
-        description: 'Type yes to only check which days each dataset covers since 1 Nov 2026 (no pull)'
+        description: 'Type yes to only check which days each dataset covers since 1 Nov 2026, or since start (no pull)'
         required: false
         default: ''
       probe:
@@ -32,6 +32,10 @@ on:
         default: ''
       stock_history:
         description: 'Type yes to read only the stock report for each day from start to end (day-wise stock history; end before today, at most 31 days)'
+        required: false
+        default: ''
+      test_read:
+        description: 'Type yes to read start to end (one month) and compare with the Portal; nothing is published'
         required: false
         default: ''
       library:
@@ -76,6 +80,7 @@ jobs:
           AUDIT: ${{ inputs.audit }}
           PROBE: ${{ inputs.probe }}
           STOCK_HISTORY: ${{ inputs.stock_history }}
+          TEST_READ: ${{ inputs.test_read }}
           LIBRARY: ${{ inputs.library }}
           LIBRARY_ONLY: ${{ inputs.library_only }}
           GH_TOKEN: ${{ github.token }}

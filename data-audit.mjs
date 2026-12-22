@@ -1,11 +1,11 @@
 // Coverage check (Run workflow → audit = yes): reads the published Portal data and prints, for each
-// dataset the reports use, which days from 1 Nov 2026 through yesterday are present, and whether its
+// dataset the reports use, which days from 1 Nov 2026 (or the run's start date) through yesterday are present, and whether its
 // daily totals agree with Daily Sales. The log is public, so it prints only dates, day/row counts and
 // ratios (as %): no amounts, outlet names or item names.
 export async function audit(get, log) {
   const dhaka = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka' }).format(new Date());
   const y = new Date(dhaka + 'T12:00:00Z'); y.setUTCDate(y.getUTCDate() - 1);
-  const FROM = '2026-11-01', TO = y.toISOString().slice(0, 10);
+  const FROM = (process.env.PULL_FROM || '').trim() || '2026-11-01', TO = y.toISOString().slice(0, 10);
   const want = []; for (let d = new Date(FROM + 'T12:00:00Z'); d.toISOString().slice(0, 10) <= TO; d.setUTCDate(d.getUTCDate() + 1)) want.push(d.toISOString().slice(0, 10));
   const months = [...new Set(want.map(d => d.slice(0, 7)))];
   const isDay = s => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}/.test(s);
