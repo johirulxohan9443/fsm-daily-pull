@@ -49,8 +49,8 @@ try {
   const STOCK_HISTORY = process.env.STOCK_HISTORY === 'yes';
   if (STOCK_HISTORY && !(process.env.PULL_FROM || '').trim()) fail('Stock history needs a start date (and an end date).');
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka' }).format(new Date());
-  const FILL = process.env.TEST_READ === 'publish', TEST_READ = FILL || process.env.TEST_READ === 'yes'; // see test-read.mjs
-  const FROM = TEST_READ ? '' : TODAY_SALES ? today : (process.env.PULL_FROM || '').trim(), TO = TODAY_SALES ? today : (process.env.PULL_TO || FROM).trim();
+  const FILL = process.env.TEST_READ === 'publish', TEST_READ = FILL || process.env.TEST_READ === 'yes'; // see test-read.mjs; a Library run checks its own dates
+  const FROM = TEST_READ || process.env.LIBRARY === 'yes' ? '' : TODAY_SALES ? today : (process.env.PULL_FROM || '').trim(), TO = TODAY_SALES ? today : (process.env.PULL_TO || FROM).trim();
   let code = src, range = null;
   if (FROM) {
     const ok = d => /^\d{4}-\d{2}-\d{2}$/.test(d) && !isNaN(Date.parse(d));
@@ -213,12 +213,12 @@ async function libraryCode(page) {
   if (libCode) return libCode;
   const lib = await (await context.request.get(PORTAL + '/js/bo-library.js')).text();
   const a = lib.indexOf('function pull(cfg){'), b = lib.indexOf('\nfunction bookmarklet(');
-  const g = lib.indexOf('const GROUPS='), c = lib.indexOf('const byId='), h = lib.match(/const HEAVY=new Set\(\[[^\]]*\]\);/)?.[0];
+  const g = lib.indexOf('const GROUPS='), c = lib.indexOf('const byId='), h = lib.match(/const HEAVY=new Set\(\[[^\]]*\]\);/)?.[0], w = lib.match(/const WHOLE=new Set\(\[[^\]]*\]\);/)?.[0];
   if (a < 0 || b < a || g < 0 || c < g || !h) fail('Could not find the Report Library pull code in the Portal.');
-  const { CATALOG, HEAVY } = new Function(lib.slice(g, c) + h + 'return {CATALOG,HEAVY};')();
+  const { CATALOG, HEAVY, WHOLE } = new Function(lib.slice(g, c) + h + (w || 'const WHOLE=null;') + 'return {CATALOG,HEAVY,WHOLE};')();
   await page.exposeFunction('__fsmLibStage', t => { libStatus = t; });
   await watchLibrary(page);
-  return libCode = { pull: lib.slice(a, b), catalog: Object.fromEntries(CATALOG.map(r => [r.id, { id: r.id, g: r.g, r: r.r }])), heavy: HEAVY };
+  return libCode = { pull: lib.slice(a, b), catalog: Object.fromEntries(CATALOG.map(r => [r.id, { id: r.id, g: r.g, r: r.r }])), heavy: HEAVY, whole: WHOLE };
 }
 
 // Follows the Library's status box; a function, not a const: the main block above runs before this line.
@@ -232,7 +232,7 @@ function watchLibrary(page) {
 // Runs one Library report and returns 'complete', 'incomplete' or 'failed' (public log: name, dates, state).
 async function libraryReport(page, id, from, to, maxMin) {
   const { pull, catalog } = await libraryCode(page);
-  // "<id>--<start date>" is one week part of a heavy report's history: same Back Office tab, own record.
+  // "<id>--<start date>" is one part (a week or a month) of a report's history: same Back Office tab, own record.
   const base = id.replace(/--\d{4}-\d{2}-\d{2}$/, ''), rep = catalog[id] || (catalog[base] && { ...catalog[base], id });
   if (!rep) fail('Report Library has no report ' + id + '.');
   if (Date.now() - signedAt > (60 - maxMin - 5) * 60e3) await portalSignIn(); // the session must outlast this report
@@ -282,22 +282,35 @@ async function pullLibrary(page) {
   // A range that ends before 1 Nov 2026 (the period only some outlets were on this Back Office) is history only:
   // one record per month (heavy reports: per week), and the reports' normal records stay as they are.
   const past = to < '2026-11-01';
-  const { catalog, heavy } = await libraryCode(page);
+  const { catalog, heavy, whole } = await libraryCode(page);
   const only = (process.env.LIBRARY_ONLY || '').split(/[\s,]+/).filter(Boolean);
   const ids = Object.keys(catalog).filter(id => !only.length || only.includes(id));
   log('Report Library: ' + ids.length + ' reports, ' + from + ' to ' + to + ' (heavy reports: last 7 days).');
   const tally = { complete: 0, incomplete: 0, failed: 0 };
+  const saved = await (await context.request.get(PORTAL + '/api/bo')).json().then(j => j.reports || {}, () => ({}));
   for (const id of past ? [] : ids) {
     // Lot Margin (~10,500 rows a day) never finishes loading for 7 days in the Back Office: read only the last day.
     const back = id === 'sales-lot-margin' ? 0 : heavy.has(id) ? 6 : null;
-    const f = back !== null && day(to, -back) > from ? day(to, -back) : from;
+    let f = back !== null && day(to, -back) > from ? day(to, -back) : from;
+    // A dated report no Portal page needs from the first day: each closed month is saved once as its own record
+    // ("<id>--<month start>"), then the nightly record reads the current month only. If a month could not be
+    // saved completely, the nightly record keeps reading from the start, so no day is lost.
+    if (back === null && whole && !whole.has(id) && saved[id]?.from) {
+      let sealed = true;
+      for (let m = from; m.slice(0, 7) < to.slice(0, 7); m = day(m.slice(0, 7) + '-28', 4).slice(0, 7) + '-01') {
+        const end = day(day(m.slice(0, 7) + '-28', 4).slice(0, 7) + '-01', -1), pid = id + '--' + m, had = saved[pid];
+        if (had?.complete && had.from === m && had.to === end && end < day(to, -7)) continue;
+        const state = await libraryReport(page, pid, m, end, 40);
+        tally[state]++; if (state !== 'complete') sealed = false;
+      }
+      if (sealed && to.slice(0, 7) + '-01' > f) f = to.slice(0, 7) + '-01';
+    }
     tally[await libraryReport(page, id, f, to, 40)]++;
   }
   // Heavy reports' history from the start date, one record per week (1-7, 8-15, 16-22, 23-end): Item Wise Sales
   // takes ~2 minutes a day, so a half month passed the 40-minute limit. A closed, complete part is kept; parts
   // touching the last 7 days are read again. Lot Margin (~10,500 rows a day) is left out: too many rows.
   // Parts not reached in time are read on the next run.
-  const saved = await (await context.request.get(PORTAL + '/api/bo')).json().then(j => j.reports || {}, () => ({}));
   const parts = [];
   for (let m = from.slice(0, 7); m <= to.slice(0, 7); m = day(m + '-28', 4).slice(0, 7)) {
     const end = day(day(m + '-28', 4).slice(0, 7) + '-01', -1);
@@ -321,7 +334,7 @@ async function pullLibrary(page) {
       tally[await libraryReport(page, pid, f, t, 40)]++; history++;
     }
   }
-  log('Report Library history: ' + history + ' week parts read.');
+  log('Report Library history: ' + history + ' parts read.');
   log('Report Library done: ' + tally.complete + ' complete, ' + tally.incomplete + ' incomplete, ' + tally.failed + ' failed.');
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, '## Report Library\n\n' + tally.complete + ' complete, ' + tally.incomplete + ' incomplete, ' + tally.failed + ' failed (' + from + ' to ' + to + ')\n');
   if (tally.failed) fail(tally.failed + ' Report Library reports were not saved; their previous copies are kept.');
