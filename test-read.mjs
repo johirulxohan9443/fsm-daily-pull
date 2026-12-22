@@ -1,12 +1,14 @@
 // Test read (Run workflow → test_read = yes, start / end, one month at most): reads the Back Office with the
 // Portal's own pull code and stops BEFORE anything is sent, then compares one outlet with what the Portal
 // already shows. Nothing is published. Public log: dates, counts and ratios only, no names or amounts.
+// test_read = publish: the same read for a period before 1 Nov 2026, but it sends the hourly, payment and invoice rows
+// the Portal does not have yet (fillCode). Daily and item sales of that period are complete and are never sent.
 const OUTLET = 'FSM-STORE-003'; // the only outlet whose October 2026 sales are in the Railway Back Office
 const swap = (code, a, b) => { if (code.split(a).length !== 2) throw Error('Pull code changed: ' + a.slice(0, 50)); return code.replace(a, () => b); };
 
 // The Portal's scoped pull code, held to from..to, ending with the collected rows kept in this tab.
-export function testCode(code, scope, from, to) {
-  code = swap(code, 'const hasRows=pack.salesSourceDays.length', "window.__fsmPack=pack;return done('Test read finished');const hasRows=pack.salesSourceDays.length");
+export function testCode(code, scope, from, to, before = "window.__fsmPack=pack;return done('Test read finished');") {
+  code = swap(code, 'const hasRows=pack.salesSourceDays.length', before + 'const hasRows=pack.salesSourceDays.length');
   if (scope === 'morning') {
     code = swap(code, 'const R=info.morningRange||{}', 'const R=' + JSON.stringify({ from, to }));
     return swap(code, "||R.from<'2026-11-01')", ')');
@@ -16,7 +18,15 @@ export function testCode(code, scope, from, to) {
     : swap(code, "if(iFrom<'2026-11-01')iFrom='2026-11-01';", 'iFrom=' + JSON.stringify(from) + ';');
 }
 
-const norm = s => String(s ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+// Sends only what is missing: hourly and payment rows of an outlet-day the Portal has none for, and the invoices.
+export function fillCode(code, scope, from, to, base) {
+  const have = rows => JSON.stringify([...new Set((rows || []).filter(r => r[0] >= from && r[0] <= to).map(r => r[0] + '|' + norm(r[1])))]);
+  return testCode(code, scope, from, to, 'const nm=' + norm + ',H=new Set(' + have(base.hourly) + '),Y=new Set(' + have(base.payments) + ');'
+    + "pack.rows=[];pack.salesSourceDays=[];pack.categories=[];pack.proc=null;pack.hourly=hourly.filter(r=>!H.has(r[0]+'|'+nm(r[1])));pack.payments=payments.filter(r=>!Y.has(r[0]+'|'+nm(r[1])));"
+    + 'pack.cat=cat&&cat.cinv?{partial:true,cinv:cat.cinv}:null;' + (scope === 'customers' ? "if(!pack.cat)return done('Stopped: no invoices were read');" : ''));
+}
+
+function norm(s) { return String(s ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(); } // also sent into the pull code
 const pct = x => (x * 100).toFixed(1) + '%';
 
 // packs: {morning, items, customers} from the Back Office; base: the published /api/data; months: published item parts.
