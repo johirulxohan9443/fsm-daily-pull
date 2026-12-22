@@ -16,12 +16,13 @@ function pull(cfg){ // stand-in for the Portal's Library code: "slow" hangs, eve
   setTimeout(() => { box.querySelector('#fxL').innerHTML = '<li>x: 5 rows</li>'; box.querySelector('#fxS').textContent = 'Done: 1 complete, 0 incomplete, 0 failed.'; window.__fsmLib = 0; }, 100);
 }
 const cat = [['slow', 'Slow'], ['next', 'Next'], ['sales-item-wise-sales', 'Item Wise Sales']].map(([id, r]) => ({ id, g: 'G', r }));
-const library = "const GROUPS=[];const CATALOG=" + JSON.stringify(cat) + ";\nconst byId={};\nconst HEAVY=new Set(['sales-item-wise-sales']);\n" + pull + '\nfunction bookmarklet(){}';
+const library = "const GROUPS=[];const CATALOG=" + JSON.stringify(cat) + ";\nconst byId={};\nconst HEAVY=new Set(['sales-item-wise-sales']);\nconst WHOLE=new Set(['slow']);\n" + pull + '\nfunction bookmarklet(){}';
 const server = http.createServer((q, s) => {
   const u = decodeURIComponent(q.url);
   if (u.startsWith('/asked?')) asked.push(u.slice(7));
   if (u === '/js/app.js') return s.end('const BM_SRC=' + JSON.stringify("const pack={type:'fsm-rows',};") + ';\nconst BM_SCOPES=[];\nfunction scopedBookmark(scope){\n return BM_SRC\n}\n');
   if (u === '/js/bo-library.js') return s.end(library);
+  if (u === '/api/bo') return s.end('{"reports":{"next":{"from":"2026-11-01"}}}');
   if (u.startsWith('/api/') || u.startsWith('/token')) return s.end('{"value":"t","data":{}}');
   s.setHeader('content-type', 'text/html'); s.end('<nav>Reports</nav>');
 }).listen(0);
@@ -31,15 +32,24 @@ const quick = src.replace(/const PORTAL = '[^']*'/, `const PORTAL = '${url}'`).r
 assert.notEqual(quick, src);
 const file = new URL('../.library-recovery-run.mjs', import.meta.url);
 fs.writeFileSync(file, quick);
-let out = '';
-try {
-  const p = spawn(process.execPath, [file.pathname], { env: { ...process.env, BO_USERNAME: 'test', BO_PASSWORD: 'test', ACTIONS_ID_TOKEN_REQUEST_URL: url + '/token?', ACTIONS_ID_TOKEN_REQUEST_TOKEN: 't', LIBRARY: 'yes', PULL_FROM: '2026-11-01', PULL_TO: '2026-11-30', GITHUB_STEP_SUMMARY: '' }, cwd: fs.mkdtempSync(os.tmpdir() + '/lib-') });
+const run = async (from, to) => {
+  let out = ''; asked.length = 0;
+  const p = spawn(process.execPath, [file.pathname], { env: { ...process.env, BO_USERNAME: 'test', BO_PASSWORD: 'test', ACTIONS_ID_TOKEN_REQUEST_URL: url + '/token?', ACTIONS_ID_TOKEN_REQUEST_TOKEN: 't', LIBRARY: 'yes', PULL_FROM: from, PULL_TO: to, GITHUB_STEP_SUMMARY: '' }, cwd: fs.mkdtempSync(os.tmpdir() + '/lib-') });
   p.stdout.on('data', d => out += d); p.stderr.on('data', d => out += d);
-  const code = await new Promise(r => p.on('close', r));
-  assert.match(out, /Slow: took longer than/);
-  assert.match(out, /Reloading the Back Office/);
-  assert.match(out, /Report Library done: 6 complete, 0 incomplete, 1 failed/);
-  assert.equal(code, 1, 'the run still ends red, because one report was not saved');
-  assert.deepEqual(asked.slice(-4), ['2026-11-01 2026-11-07', '2026-11-08 2026-11-15', '2026-11-16 2026-11-22', '2026-11-23 2026-11-30'].map(d => 'sales-item-wise-sales--' + d.slice(0, 10) + ' ' + d), 'history is read week by week');
-  console.log('PASS: a stuck Library report costs only itself; history is read in week parts');
-} catch (e) { console.log(out); throw e; } finally { fs.rmSync(file, { force: true }); server.close(); }
+  return { code: await new Promise(r => p.on('close', r)), get out() { return out; } };
+};
+let last;
+try {
+  last = await run('2026-11-01', '2026-12-10');
+  assert.match(last.out, /Slow: took longer than/);
+  assert.match(last.out, /Reloading the Back Office/);
+  assert.match(last.out, /Report Library done: 9 complete, 0 incomplete, 1 failed/);
+  assert.equal(last.code, 1, 'the run still ends red, because one report was not saved');
+  assert.deepEqual(asked.slice(0, 3), ['slow 2026-11-01 2026-12-10', 'next--2026-11-01 2026-11-01 2026-11-30', 'next 2026-12-01 2026-12-10'], 'a closed month is saved once, then only the current month is read; a report a page needs whole keeps its range');
+  assert.deepEqual(asked.slice(4, 8), ['2026-11-01 2026-11-07', '2026-11-08 2026-11-15', '2026-11-16 2026-11-22', '2026-11-23 2026-11-30'].map(d => 'sales-item-wise-sales--' + d.slice(0, 10) + ' ' + d), 'heavy history is read week by week');
+  last = await run('2026-10-01', '2026-10-31');
+  assert.equal(last.code, 0, 'a range before 1 Nov is allowed for the Library');
+  assert.equal(asked[0], 'next--2026-10-01 2026-10-01 2026-10-31', 'and it is saved as history only');
+  assert.equal(asked.length, 5);
+  console.log('PASS: a stuck Library report costs only itself; closed months and heavy weeks are saved as parts');
+} catch (e) { console.log(last?.out); throw e; } finally { fs.rmSync(file, { force: true }); server.close(); }
