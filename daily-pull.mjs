@@ -49,7 +49,7 @@ try {
   const STOCK_HISTORY = process.env.STOCK_HISTORY === 'yes';
   if (STOCK_HISTORY && !(process.env.PULL_FROM || '').trim()) fail('Stock history needs a start date (and an end date).');
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka' }).format(new Date());
-  const TEST_READ = process.env.TEST_READ === 'yes'; // reads and compares only, see test-read.mjs
+  const FILL = process.env.TEST_READ === 'publish', TEST_READ = FILL || process.env.TEST_READ === 'yes'; // see test-read.mjs
   const FROM = TEST_READ ? '' : TODAY_SALES ? today : (process.env.PULL_FROM || '').trim(), TO = TODAY_SALES ? today : (process.env.PULL_TO || FROM).trim();
   let code = src, range = null;
   if (FROM) {
@@ -84,30 +84,35 @@ try {
   if (TEST_READ) {
     const from = (process.env.PULL_FROM || '').trim(), to = (process.env.PULL_TO || from).trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || to < from || from.slice(0, 7) !== to.slice(0, 7) || to >= today) fail('Test read needs start and end (YYYY-MM-DD) inside one month, before today.');
-    const { testCode, compare } = await import('./test-read.mjs'), packs = {};
+    if (FILL && to >= '2026-11-01') fail('Publishing the missing rows is only for dates before 1 Nov 2026.');
+    const { testCode, fillCode, compare } = await import('./test-read.mjs'), packs = {};
+    const get = async path => { const r = await context.request.get(PORTAL + path); return r.ok() ? r.json() : null; };
+    const published = async () => (await get('/api/data'))?.data || fail('Could not read the published data to compare with.');
     const scoped = new Function('BM_SRC', app.match(/const BM_SCOPES=\[[\s\S]*?\];\n/)?.[0] + app.match(/function scopedBookmark\(scope\)\{[\s\S]*?\n\}\n/)?.[0] + 'return scopedBookmark;')(src);
-    for (const scope of ['morning', 'items', 'customers']) {
-      log('Test read, nothing is sent: ' + scope + ' ' + from + ' to ' + to + '…');
+    for (const scope of FILL ? ['morning', 'customers'] : ['morning', 'items', 'customers']) {
+      log((FILL ? 'Reading and sending the missing rows: ' : 'Test read, nothing is sent: ') + scope + ' ' + from + ' to ' + to + '…');
       await portalSignIn(); // each part can take most of the one-hour session
       let crashed = null;
       await page.evaluate(() => { delete window.__fsmPack; });
-      page.evaluate(testCode(scoped(scope), scope, from, to)).catch(e => { crashed = e; });
+      page.evaluate(FILL ? fillCode(scoped(scope), scope, from, to, await published()) : testCode(scoped(scope), scope, from, to)).catch(e => { crashed = e; });
       const t0 = Date.now(), text = () => page.evaluate(() => document.querySelector('#fsmSt')?.textContent || '');
       let status = '';
-      while (!/^(Test read finished|Stopped:|Pull stopped:|Popup blocked|Set a valid|FSM |No report)/.test(status) && !crashed && Date.now() - t0 < 60 * 60e3) {
+      while (!/^(Test read finished|Published · read-back verified|Stopped:|Pull stopped:|Popup blocked|Set a valid|FSM |No re|Publication stopped|Portal validation failed|The Portal did not|Could not reach)/.test(status) && !crashed && Date.now() - t0 < 60 * 60e3) {
         await page.waitForTimeout(2000);
         const now = await text(); if (now !== status && /skipped|failed/i.test(now)) log('⚠ ' + publicText(now)); status = now;
       }
       if (/^Test read finished/.test(status)) { packs[scope] = await page.evaluate(() => window.__fsmPack); await page.waitForFunction(() => !window.__fsmSend, null, { timeout: 60000 }); }
+      else if (/^Published/.test(status)) { packs[scope] = {}; log(scope + ': published and read back.'); await page.waitForFunction(() => !window.__fsmSend, null, { timeout: 60000 }); }
       else { log('⚠ ' + scope + ' did not finish: ' + publicText(crashed?.message || status)); if (await page.evaluate(() => !!window.__fsmSend)) await openBackOffice(page); }
       for (const p of context.pages()) if (p !== page) await p.close().catch(() => {});
     }
     await portalSignIn();
-    const get = async path => { const r = await context.request.get(PORTAL + path); return r.ok() ? r.json() : null; };
-    const base = (await get('/api/data'))?.data, m = from.slice(0, 7);
-    if (!base) fail('Could not read the published data to compare with.');
-    compare(packs, base, { [m]: (await get('/api/cat?part=month&m=' + m)) || { m, outlets: [], rows: [] } }, from, to).forEach(log);
-    if (Object.keys(packs).length < 3) fail('Some parts of the test read did not finish.');
+    const base = await published(), m = from.slice(0, 7);
+    if (FILL) { // the published rows, compared with themselves: which outlet-days are there now
+      const cinv = await get('/api/cat?part=cinv&m=' + m);
+      compare({ morning: base, customers: cinv && { cat: { cinv: { [m]: cinv } } } }, base, {}, from, to).forEach(log);
+    } else compare(packs, base, { [m]: (await get('/api/cat?part=month&m=' + m)) || { m, outlets: [], rows: [] } }, from, to).forEach(log);
+    if (Object.keys(packs).length < (FILL ? 2 : 3)) fail('Some parts of the test read did not finish.');
   } else if (process.env.PROBE === 'hourly') {
     const y = new Date(Date.now() + 6 * 36e5 - 864e5).toISOString().slice(0, 10);
     await (await import('./probe-hourly.mjs')).probeHourly(page, y, log);
@@ -274,12 +279,15 @@ async function pullLibrary(page) {
   const day = (d, n) => new Date(Date.parse(d + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10);
   const to = (process.env.PULL_TO || '').trim() || day(dhaka, -1), from = (process.env.PULL_FROM || '').trim() || '2026-11-01';
   if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || to < from || to >= dhaka) fail('Library start / end must be YYYY-MM-DD, end before today.');
+  // A range that ends before 1 Nov 2026 (the period only some outlets were on this Back Office) is history only:
+  // one record per month (heavy reports: per week), and the reports' normal records stay as they are.
+  const past = to < '2026-11-01';
   const { catalog, heavy } = await libraryCode(page);
   const only = (process.env.LIBRARY_ONLY || '').split(/[\s,]+/).filter(Boolean);
   const ids = Object.keys(catalog).filter(id => !only.length || only.includes(id));
   log('Report Library: ' + ids.length + ' reports, ' + from + ' to ' + to + ' (heavy reports: last 7 days).');
   const tally = { complete: 0, incomplete: 0, failed: 0 };
-  for (const id of ids) {
+  for (const id of past ? [] : ids) {
     // Lot Margin (~10,500 rows a day) never finishes loading for 7 days in the Back Office: read only the last day.
     const back = id === 'sales-lot-margin' ? 0 : heavy.has(id) ? 6 : null;
     const f = back !== null && day(to, -back) > from ? day(to, -back) : from;
@@ -299,6 +307,12 @@ async function pullLibrary(page) {
     }
   }
   let history = 0;
+  if (past) for (const id of ids.filter(id => !heavy.has(id) && id !== 'sales-lot-margin' && saved[id]?.from)) {
+    const pid = id + '--' + from, had = saved[pid];
+    if (had?.complete && had.from === from && had.to === to) continue;
+    if (process.uptime() > 200 * 60) { log('Report Library: time is up; run it again for the rest.'); break; }
+    tally[await libraryReport(page, pid, from, to, 6)]++; history++; // a report with no October data may never finish loading
+  }
   heavyHistory: for (const id of ids.filter(id => heavy.has(id) && id !== 'sales-lot-margin')) {
     for (const [f, t, end] of parts) {
       const pid = id + '--' + f, had = saved[pid];

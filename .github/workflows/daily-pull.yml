@@ -35,7 +35,7 @@ on:
         required: false
         default: ''
       test_read:
-        description: 'Type yes to read start to end (one month) and compare with the Portal; nothing is published'
+        description: 'Type yes to read start to end (one month) and compare with the Portal; nothing is published (publish = send the missing hourly, payment and invoice rows, only before 1 Nov 2026)'
         required: false
         default: ''
       library:
