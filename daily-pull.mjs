@@ -79,19 +79,7 @@ try {
   // 2. Back Office sign-in.
   const page = await context.newPage();
   page.on('dialog', d => d.dismiss().catch(() => {}));
-  await page.goto(BO + '/', { waitUntil: 'domcontentloaded' });
-  const password = page.locator('input[type=password]:visible').first();
-  const nav = page.locator('aside, nav').first();
-  await Promise.race([password.waitFor({ timeout: 60000 }), nav.waitFor({ timeout: 60000 })]).catch(() => {});
-  if (await password.isVisible().catch(() => false)) {
-    log('Signing in to Back Office…');
-    await page.locator('input:visible:not([type=password]):not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=button])').first().fill(BO_USERNAME);
-    await password.fill(BO_PASSWORD);
-    await password.press('Enter');
-    await password.waitFor({ state: 'hidden', timeout: 60000 }).catch(() => fail('Back Office sign-in did not finish. Check BO_USERNAME and BO_PASSWORD.'));
-  }
-  await nav.waitFor({ timeout: 60000 }).catch(() => fail('Back Office menu did not appear after sign-in.'));
-  await page.waitForTimeout(3000);
+  await openBackOffice(page);
   if (process.env.PROBE === 'hourly') {
     const y = new Date(Date.now() + 6 * 36e5 - 864e5).toISOString().slice(0, 10);
     await (await import('./probe-hourly.mjs')).probeHourly(page, y, log);
@@ -170,6 +158,23 @@ async function portalSignIn() {
   signedAt = Date.now();
 }
 
+// Opens the Back Office in this tab (signing in when it asks) and waits for its menu.
+async function openBackOffice(page) {
+  await page.goto(BO + '/', { waitUntil: 'domcontentloaded' });
+  const password = page.locator('input[type=password]:visible').first();
+  const nav = page.locator('aside, nav').first();
+  await Promise.race([password.waitFor({ timeout: 60000 }), nav.waitFor({ timeout: 60000 })]).catch(() => {});
+  if (await password.isVisible().catch(() => false)) {
+    log('Signing in to Back Office…');
+    await page.locator('input:visible:not([type=password]):not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=button])').first().fill(BO_USERNAME);
+    await password.fill(BO_PASSWORD);
+    await password.press('Enter');
+    await password.waitFor({ state: 'hidden', timeout: 60000 }).catch(() => fail('Back Office sign-in did not finish. Check BO_USERNAME and BO_PASSWORD.'));
+  }
+  await nav.waitFor({ timeout: 60000 }).catch(() => fail('Back Office menu did not appear after sign-in.'));
+  await page.waitForTimeout(3000);
+}
+
 // The Portal's Report Library pull code (js/bo-library.js), loaded at run time like the Super Pull.
 async function libraryCode(page) {
   if (libCode) return libCode;
@@ -179,21 +184,32 @@ async function libraryCode(page) {
   if (a < 0 || b < a || g < 0 || c < g || !h) fail('Could not find the Report Library pull code in the Portal.');
   const { CATALOG, HEAVY } = new Function(lib.slice(g, c) + h + 'return {CATALOG,HEAVY};')();
   await page.exposeFunction('__fsmLibStage', t => { libStatus = t; });
-  await page.evaluate(() => {
+  await watchLibrary(page);
+  return libCode = { pull: lib.slice(a, b), catalog: Object.fromEntries(CATALOG.map(r => [r.id, { id: r.id, g: r.g, r: r.r }])), heavy: HEAVY };
+}
+
+// Follows the Library's status box; a function, not a const: the main block above runs before this line.
+function watchLibrary(page) {
+  return page.evaluate(() => {
     new MutationObserver(() => { const t = document.querySelector('#fxS')?.textContent || ''; if (t) window.__fsmLibStage(t); })
       .observe(document.body, { subtree: true, childList: true, characterData: true });
   });
-  return libCode = { pull: lib.slice(a, b), catalog: Object.fromEntries(CATALOG.map(r => [r.id, { id: r.id, g: r.g, r: r.r }])), heavy: HEAVY };
 }
 
 // Runs one Library report and returns 'complete', 'incomplete' or 'failed' (public log: name, dates, state).
 async function libraryReport(page, id, from, to, maxMin) {
   const { pull, catalog } = await libraryCode(page);
-  // "<id>--<start date>" is one half-month part of a heavy report's history: same Back Office tab, own record.
+  // "<id>--<start date>" is one week part of a heavy report's history: same Back Office tab, own record.
   const base = id.replace(/--\d{4}-\d{2}-\d{2}$/, ''), rep = catalog[id] || (catalog[base] && { ...catalog[base], id });
   if (!rep) fail('Report Library has no report ' + id + '.');
   if (Date.now() - signedAt > (60 - maxMin - 5) * 60e3) await portalSignIn(); // the session must outlast this report
-  await page.waitForFunction(() => !window.__fsmLib, null, { timeout: 120000 }).catch(() => fail('The previous Library pull in this tab did not finish.'));
+  // A report that was too slow or crashed is still running in this tab: reload it, so only that report is lost.
+  if (await page.evaluate(() => !!window.__fsmLib)) {
+    log('Reloading the Back Office after the unfinished report.');
+    for (const p of context.pages()) if (p !== page) await p.close().catch(() => {});
+    await openBackOffice(page);
+    await watchLibrary(page);
+  }
   await page.evaluate(() => document.querySelectorAll('#fxS').forEach(e => e.parentElement.remove())); // the next status box must be the only one
   libStatus = '';
   let crashed = null;
@@ -202,7 +218,7 @@ async function libraryReport(page, id, from, to, maxMin) {
   for (;;) {
     await page.waitForTimeout(2000);
     if (/^Done:/.test(libStatus)) break;
-    if (/^(Popup blocked|Portal handshake|Portal confirmed)/.test(libStatus)) fail(rep.r + ': ' + publicText(libStatus));
+    if (/^(Popup blocked|Portal handshake|Portal confirmed|Portal identity)/.test(libStatus)) { log('⚠ ' + rep.r + ': ' + publicText(libStatus)); return 'failed'; }
     if (crashed) { log('⚠ ' + rep.r + ': pull code crashed: ' + publicText(crashed.message)); return 'failed'; }
     if (Date.now() - started > maxMin * 60e3) { log('⚠ ' + rep.r + ': took longer than ' + maxMin + ' minutes.'); return 'failed'; }
   }
@@ -241,14 +257,15 @@ async function pullLibrary(page) {
     const f = back !== null && day(to, -back) > from ? day(to, -back) : from;
     tally[await libraryReport(page, id, f, to, 40)]++;
   }
-  // Heavy reports' history from the start date, one record per half month (each fits the 120,000-row limit).
-  // A closed, complete part is kept; parts touching the last 7 days are read again. Lot Margin (~10,500 rows
-  // a day) is left out: a half month would not fit. Parts not reached in time are read on the next run.
+  // Heavy reports' history from the start date, one record per week (1-7, 8-15, 16-22, 23-end): Item Wise Sales
+  // takes ~2 minutes a day, so a half month passed the 40-minute limit. A closed, complete part is kept; parts
+  // touching the last 7 days are read again. Lot Margin (~10,500 rows a day) is left out: too many rows.
+  // Parts not reached in time are read on the next run.
   const saved = await (await context.request.get(PORTAL + '/api/bo')).json().then(j => j.reports || {}, () => ({}));
   const parts = [];
   for (let m = from.slice(0, 7); m <= to.slice(0, 7); m = day(m + '-28', 4).slice(0, 7)) {
     const end = day(day(m + '-28', 4).slice(0, 7) + '-01', -1);
-    for (const [a, b] of [[m + '-01', m + '-15'], [m + '-16', end]]) {
+    for (const [a, b] of [[m + '-01', m + '-07'], [m + '-08', m + '-15'], [m + '-16', m + '-22'], [m + '-23', end]]) {
       const f = a < from ? from : a, t = b > to ? to : b;
       if (f <= t) parts.push([f, t, b]);
     }
@@ -262,7 +279,7 @@ async function pullLibrary(page) {
       tally[await libraryReport(page, pid, f, t, 40)]++; history++;
     }
   }
-  log('Report Library history: ' + history + ' half-month parts read.');
+  log('Report Library history: ' + history + ' week parts read.');
   log('Report Library done: ' + tally.complete + ' complete, ' + tally.incomplete + ' incomplete, ' + tally.failed + ' failed.');
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, '## Report Library\n\n' + tally.complete + ' complete, ' + tally.incomplete + ' incomplete, ' + tally.failed + ' failed (' + from + ' to ' + to + ')\n');
   if (tally.failed) fail(tally.failed + ' Report Library reports were not saved; their previous copies are kept.');

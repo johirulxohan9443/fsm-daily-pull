@@ -1,9 +1,10 @@
 name: Today sales (every 30 min)
 
 # Only today's outlet-wise Daily Sales, every 30 minutes (:15 and :45) from 8 AM to 11:50 PM Dhaka.
-# GitHub skips or delays most short schedules, so one run loops by itself instead: it pulls, sleeps
-# to the next :15/:45, and after ~5h40m starts a fresh run of itself (GitHub stops a job at 6 h).
-# The morning "Daily pull" starts it each day; the 8:15 schedule below is only a backup.
+# GitHub skips or delays most schedules, so one run loops by itself day and night (today-loop.sh): it also
+# starts the overnight Report Library pull and the 7:45 morning pull, and hands over to a fresh run every ~5h40m.
+# If the chain ever breaks, the morning "Daily pull" or the 8:15 schedule below starts it again.
+# A red run here means today's sales did not come in (3 failed rounds in a row, or the last one failed).
 # Today's figures stay "partial": reports default to yesterday; the Sales pulse page shows today.
 on:
   schedule:
@@ -38,27 +39,4 @@ jobs:
           BO_PASSWORD: ${{ secrets.BO_PASSWORD }}
           PULL_SCOPE: today-sales
           GH_TOKEN: ${{ github.token }}
-        run: |
-          end=$(( $(date +%s) + 340 * 60 ))
-          while :; do
-            hm=$(TZ=Asia/Dhaka date +%H%M)
-            if [ "$hm" -lt 0800 ] || [ "$hm" -gt 2350 ]; then
-              # The day is over: refresh every Report Library report through it overnight, before the 7:45 pull.
-              # Two loop runs can both reach this point (one hands over to the next): start it only once a night.
-              recent=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/daily-pull.yml/runs?created=>=$(date -u -d '-6 hours' +%Y-%m-%dT%H:%M:%SZ)" -q '[.workflow_runs[] | select(.display_title == "Report Library")] | length')
-              if [ "$hm" -lt 0300 ] && [ "$recent" = 0 ]; then gh workflow run daily-pull.yml -R "$GITHUB_REPOSITORY" --ref main -f library=yes; echo "Started the overnight Report Library pull."; fi
-              echo "Outside 8 AM–11:50 PM Dhaka: done for today."; exit 0
-            fi
-            # Don't publish at the same time as the full morning pull.
-            # (A Report Library run publishes elsewhere, so it does not count.)
-            if [ "$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/daily-pull.yml/runs?status=in_progress" -q '[.workflow_runs[] | select(.display_title != "Report Library")] | length')" != 0 ]; then
-              echo "Full pull is running: skipping this round."
-            else
-              node daily-pull.mjs || echo "::warning::This round failed; trying again in 30 minutes."
-            fi
-            wait=$(( 1800 - ( $(date +%s) - 900 ) % 1800 ))
-            # Hand over before the next round would pass the 6-hour job limit.
-            if [ $(( $(date +%s) + wait )) -ge "$end" ]; then gh workflow run today-sales.yml -R "$GITHUB_REPOSITORY" --ref main; echo "Handed over to a fresh run."; exit 0; fi
-            echo "Next round in $(( wait / 60 )) min."
-            sleep "$wait"
-          done
+        run: bash today-loop.sh
