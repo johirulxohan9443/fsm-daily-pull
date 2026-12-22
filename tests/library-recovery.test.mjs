@@ -7,7 +7,7 @@ import http from 'node:http';
 import os from 'node:os';
 import { spawn } from 'node:child_process';
 
-const asked = [];
+const asked = [], failures = [];
 function pull(cfg){ // stand-in for the Portal's Library code: "slow" hangs, everything else completes
   window.__fsmLib = 1;
   const box = document.createElement('div'); box.innerHTML = '<div id="fxS">Starting</div><ol id="fxL"></ol>'; document.body.append(box);
@@ -22,6 +22,7 @@ const server = http.createServer((q, s) => {
   if (u.startsWith('/asked?')) asked.push(u.slice(7));
   if (u === '/js/app.js') return s.end('const BM_SRC=' + JSON.stringify("const pack={type:'fsm-rows',};") + ';\nconst BM_SCOPES=[];\nfunction scopedBookmark(scope){\n return BM_SRC\n}\n');
   if (u === '/js/bo-library.js') return s.end(library);
+  if (q.method === 'PUT') failures.push(u);
   if (u === '/api/bo') return s.end('{"reports":{"next":{"from":"2026-11-01"}}}');
   if (u.startsWith('/api/') || u.startsWith('/token')) return s.end('{"value":"t","data":{}}');
   s.setHeader('content-type', 'text/html'); s.end('<nav>Reports</nav>');
@@ -43,6 +44,7 @@ try {
   last = await run('2026-11-01', '2026-12-10');
   assert.match(last.out, /Slow: took longer than/);
   assert.match(last.out, /Reloading the Back Office/);
+  assert.deepEqual(failures, ['/api/bo?failed=1&id=slow'], 'the Portal is told which report failed');
   assert.match(last.out, /Report Library done: 9 complete, 0 incomplete, 1 failed/);
   assert.equal(last.code, 1, 'the run still ends red, because one report was not saved');
   assert.deepEqual(asked.slice(0, 3), ['slow 2026-11-01 2026-12-10', 'next--2026-11-01 2026-11-01 2026-11-30', 'next 2026-12-01 2026-12-10'], 'a closed month is saved once, then only the current month is read; a report a page needs whole keeps its range');

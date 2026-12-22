@@ -248,12 +248,18 @@ async function libraryReport(page, id, from, to, maxMin) {
   let crashed = null;
   page.evaluate('(' + pull + ')(' + JSON.stringify({ P: PORTAL, ids: [id], from, to, catalog: { [id]: rep } }) + ')').catch(e => { crashed = e; });
   const started = Date.now();
+  // The Library code tells the Portal about its own failures; these are the ones it cannot report itself.
+  const lost = async why => {
+    log('⚠ ' + rep.r + ': ' + publicText(why));
+    await context.request.put(PORTAL + '/api/bo?failed=1&id=' + id, { data: { reason: why.slice(0, 180) } }).catch(() => {});
+    return 'failed';
+  };
   for (;;) {
     await page.waitForTimeout(2000);
     if (/^Done:/.test(libStatus)) break;
-    if (/^(Popup blocked|Portal handshake|Portal confirmed|Portal identity)/.test(libStatus)) { log('⚠ ' + rep.r + ': ' + publicText(libStatus)); return 'failed'; }
-    if (crashed) { log('⚠ ' + rep.r + ': pull code crashed: ' + publicText(crashed.message)); return 'failed'; }
-    if (Date.now() - started > maxMin * 60e3) { log('⚠ ' + rep.r + ': took longer than ' + maxMin + ' minutes.'); return 'failed'; }
+    if (/^(Popup blocked|Portal handshake|Portal confirmed|Portal identity)/.test(libStatus)) { return lost(libStatus); }
+    if (crashed) { return lost('pull code crashed: ' + crashed.message); }
+    if (Date.now() - started > maxMin * 60e3) { return lost('took longer than ' + maxMin + ' minutes.'); }
   }
   const lines = await page.locator('#fxL li').allInnerTexts().catch(() => []);
   for (const p of context.pages()) if (p !== page) await p.close().catch(() => {}); // each run opens a Portal tab
