@@ -213,12 +213,12 @@ async function libraryCode(page) {
   if (libCode) return libCode;
   const lib = await (await context.request.get(PORTAL + '/js/bo-library.js')).text();
   const a = lib.indexOf('function pull(cfg){'), b = lib.indexOf('\nfunction bookmarklet(');
-  const g = lib.indexOf('const GROUPS='), c = lib.indexOf('const byId='), h = lib.match(/const HEAVY=new Set\(\[[^\]]*\]\);/)?.[0], w = lib.match(/const WHOLE=new Set\(\[[^\]]*\]\);/)?.[0];
+  const g = lib.indexOf('const GROUPS='), c = lib.indexOf('const byId='), h = lib.match(/const HEAVY=new Set\(\[[^\]]*\]\);/)?.[0], w = lib.match(/const WHOLE=new Set\(\[[^\]]*\]\);/)?.[0], x = lib.match(/const GONE=new Set\(\[[^\]]*\]\);/)?.[0];
   if (a < 0 || b < a || g < 0 || c < g || !h) fail('Could not find the Report Library pull code in the Portal.');
-  const { CATALOG, HEAVY, WHOLE } = new Function(lib.slice(g, c) + h + (w || 'const WHOLE=null;') + 'return {CATALOG,HEAVY,WHOLE};')();
+  const { CATALOG, HEAVY, WHOLE, GONE } = new Function(lib.slice(g, c) + h + (w || 'const WHOLE=null;') + (x || 'const GONE=new Set();') + 'return {CATALOG,HEAVY,WHOLE,GONE};')();
   await page.exposeFunction('__fsmLibStage', t => { libStatus = t; });
   await watchLibrary(page);
-  return libCode = { pull: lib.slice(a, b), catalog: Object.fromEntries(CATALOG.map(r => [r.id, { id: r.id, g: r.g, r: r.r }])), heavy: HEAVY, whole: WHOLE };
+  return libCode = { pull: lib.slice(a, b), catalog: Object.fromEntries(CATALOG.map(r => [r.id, { id: r.id, g: r.g, r: r.r }])), heavy: HEAVY, whole: WHOLE, gone: GONE };
 }
 
 // Follows the Library's status box; a function, not a const: the main block above runs before this line.
@@ -266,7 +266,7 @@ async function libraryReport(page, id, from, to, maxMin, had = true) {
   const state = /^Done: 1 complete/.test(libStatus) ? 'complete' : /^Done: 0 complete, 1 incomplete/.test(libStatus) ? 'incomplete' : 'failed';
   log((state === 'complete' ? '' : '⚠ ') + rep.r + ' (' + (from || 'current') + (from ? ' to ' + to : '') + '): ' + (lines.at(-1) || libStatus).replace(/^[^:]*: /, '').slice(0, 160));
   // The Back Office itself does not show this report (Reconciliation is an empty page, Client vouchers is not in this
-  // login's menu) and it was never saved: nothing the robot can fix, so it does not turn the night red.
+  // login's menu) and it was never saved, or the Portal lists it as removed (GONE): nothing the robot can fix, so it does not turn the night red.
   if (state === 'failed' && !had && /tab not found|is empty in the Back Office/.test(lines.at(-1))) return 'unavailable';
   return state;
 }
@@ -291,7 +291,7 @@ async function pullLibrary(page) {
   // A range that ends before 1 Nov 2026 (the period only some outlets were on this Back Office) is history only:
   // one record per month (heavy reports: per week), and the reports' normal records stay as they are.
   const past = to < '2026-11-01';
-  const { catalog, heavy, whole } = await libraryCode(page);
+  const { catalog, heavy, whole, gone } = await libraryCode(page);
   const only = (process.env.LIBRARY_ONLY || '').split(/[\s,]+/).filter(Boolean);
   // Reports asked for by name are read again, saved months and weeks included.
   const ids = Object.keys(catalog).filter(id => !only.length || only.includes(id));
@@ -315,7 +315,7 @@ async function pullLibrary(page) {
       }
       if (sealed && to.slice(0, 7) + '-01' > f) f = to.slice(0, 7) + '-01';
     }
-    tally[await libraryReport(page, id, f, to, 40, !!saved[id])]++;
+    tally[await libraryReport(page, id, f, to, 40, !!saved[id] && !gone.has(id))]++;
   }
   // Heavy reports' history from the start date, one record per week (1-7, 8-15, 16-22, 23-end): Item Wise Sales
   // takes ~2 minutes a day, so a half month passed the 40-minute limit. A closed, complete part is kept; parts
