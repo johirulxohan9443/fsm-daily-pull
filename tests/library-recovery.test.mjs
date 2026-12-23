@@ -7,7 +7,7 @@ import http from 'node:http';
 import os from 'node:os';
 import { spawn } from 'node:child_process';
 
-const asked = [], failures = [], saved = { next: { from: '2026-11-01' }, undated: { from: '' } };
+const asked = [], failures = [], saved = { next: { from: '2026-11-01' }, undated: { from: '' }, empty: { from: '2026-11-01' } }; // empty: saved once, then removed from the Back Office
 function pull(cfg){ // stand-in for the Portal's Library code: "slow" hangs, everything else completes
   window.__fsmLib = 1;
   const box = document.createElement('div'); box.innerHTML = '<div id="fxS">Starting</div><ol id="fxL"></ol>'; document.body.append(box);
@@ -17,7 +17,7 @@ function pull(cfg){ // stand-in for the Portal's Library code: "slow" hangs, eve
   setTimeout(() => { box.querySelector('#fxL').innerHTML = '<li>x: 5 rows</li>'; box.querySelector('#fxS').textContent = 'Done: 1 complete, 0 incomplete, 0 failed.'; window.__fsmLib = 0; }, 100);
 }
 const cat = [['slow', 'Slow'], ['next', 'Next'], ['empty', 'Empty'], ['sales-item-wise-sales', 'Item Wise Sales'], ['undated', 'Undated']].map(([id, r]) => ({ id, g: 'G', r }));
-const library = "const GROUPS=[];const CATALOG=" + JSON.stringify(cat) + ";\nconst byId={};\nconst HEAVY=new Set(['sales-item-wise-sales','undated']);\nconst WHOLE=new Set(['slow']);\n" + pull + '\nfunction bookmarklet(){}';
+const library = "const GROUPS=[];const CATALOG=" + JSON.stringify(cat) + ";\nconst byId={};\nconst HEAVY=new Set(['sales-item-wise-sales','undated']);\nconst WHOLE=new Set(['slow','empty']);\nconst GONE=new Set(['empty']);\n" + pull + '\nfunction bookmarklet(){}';
 const server = http.createServer((q, s) => {
   const u = decodeURIComponent(q.url);
   if (u.startsWith('/asked?')) asked.push(u.slice(7));
@@ -53,7 +53,7 @@ try {
   last = await run('2026-10-01', '2026-10-31');
   assert.equal(last.code, 0, 'a range before 1 Nov is allowed for the Library');
   assert.equal(asked[0], 'next--2026-10-01 2026-10-01 2026-10-31', 'and it is saved as history only');
-  assert.equal(asked.length, 5);
+  assert.equal(asked.length, 6);
   assert.equal(asked.filter(a => a.startsWith('undated')).length, 0);
   saved['next--2026-11-01'] = { from: '2026-11-01', to: '2026-11-30', complete: true };
   await run('2026-11-01', '2026-12-10', 'empty'); assert.equal(asked.length, 1);
