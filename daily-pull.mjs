@@ -230,7 +230,7 @@ function watchLibrary(page) {
 }
 
 // Runs one Library report and returns 'complete', 'incomplete' or 'failed' (public log: name, dates, state).
-async function libraryReport(page, id, from, to, maxMin) {
+async function libraryReport(page, id, from, to, maxMin, had = true) {
   const { pull, catalog } = await libraryCode(page);
   // "<id>--<start date>" is one part (a week or a month) of a report's history: same Back Office tab, own record.
   const base = id.replace(/--\d{4}-\d{2}-\d{2}$/, ''), rep = catalog[id] || (catalog[base] && { ...catalog[base], id });
@@ -265,6 +265,9 @@ async function libraryReport(page, id, from, to, maxMin) {
   for (const p of context.pages()) if (p !== page) await p.close().catch(() => {}); // each run opens a Portal tab
   const state = /^Done: 1 complete/.test(libStatus) ? 'complete' : /^Done: 0 complete, 1 incomplete/.test(libStatus) ? 'incomplete' : 'failed';
   log((state === 'complete' ? '' : '⚠ ') + rep.r + ' (' + (from || 'current') + (from ? ' to ' + to : '') + '): ' + (lines.at(-1) || libStatus).replace(/^[^:]*: /, '').slice(0, 160));
+  // The Back Office itself does not show this report (Reconciliation is an empty page, Client vouchers is not in this
+  // login's menu) and it was never saved: nothing the robot can fix, so it does not turn the night red.
+  if (state === 'failed' && !had && /tab not found|is empty in the Back Office/.test(lines.at(-1))) return 'unavailable';
   return state;
 }
 
@@ -290,9 +293,10 @@ async function pullLibrary(page) {
   const past = to < '2026-11-01';
   const { catalog, heavy, whole } = await libraryCode(page);
   const only = (process.env.LIBRARY_ONLY || '').split(/[\s,]+/).filter(Boolean);
+  // Reports asked for by name are read again, saved months and weeks included.
   const ids = Object.keys(catalog).filter(id => !only.length || only.includes(id));
   log('Report Library: ' + ids.length + ' reports, ' + from + ' to ' + to + ' (heavy reports: last 7 days).');
-  const tally = { complete: 0, incomplete: 0, failed: 0 };
+  const tally = { complete: 0, incomplete: 0, failed: 0, unavailable: 0 };
   const saved = await (await context.request.get(PORTAL + '/api/bo')).json().then(j => j.reports || {}, () => ({}));
   for (const id of past ? [] : ids) {
     // Lot Margin (~10,500 rows a day) never finishes loading for 7 days in the Back Office: read only the last day.
@@ -305,13 +309,13 @@ async function pullLibrary(page) {
       let sealed = true;
       for (let m = from; m.slice(0, 7) < to.slice(0, 7); m = day(m.slice(0, 7) + '-28', 4).slice(0, 7) + '-01') {
         const end = day(day(m.slice(0, 7) + '-28', 4).slice(0, 7) + '-01', -1), pid = id + '--' + m, had = saved[pid];
-        if (had?.complete && had.from === m && had.to === end && end < day(to, -7)) continue;
+        if (!only.length && had?.complete && had.from === m && had.to === end && end < day(to, -7)) continue;
         const state = await libraryReport(page, pid, m, end, 40);
         tally[state]++; if (state !== 'complete') sealed = false;
       }
       if (sealed && to.slice(0, 7) + '-01' > f) f = to.slice(0, 7) + '-01';
     }
-    tally[await libraryReport(page, id, f, to, 40)]++;
+    tally[await libraryReport(page, id, f, to, 40, !!saved[id])]++;
   }
   // Heavy reports' history from the start date, one record per week (1-7, 8-15, 16-22, 23-end): Item Wise Sales
   // takes ~2 minutes a day, so a half month passed the 40-minute limit. A closed, complete part is kept; parts
@@ -328,20 +332,21 @@ async function pullLibrary(page) {
   let history = 0;
   if (past) for (const id of ids.filter(id => !heavy.has(id) && id !== 'sales-lot-margin' && saved[id]?.from)) {
     const pid = id + '--' + from, had = saved[pid];
-    if (had?.complete && had.from === from && had.to === to) continue;
+    if (!only.length && had?.complete && had.from === from && had.to === to) continue;
     if (process.uptime() > 200 * 60) { log('Report Library: time is up; run it again for the rest.'); break; }
     tally[await libraryReport(page, pid, from, to, 6)]++; history++; // a report with no October data may never finish loading
   }
-  heavyHistory: for (const id of ids.filter(id => heavy.has(id) && id !== 'sales-lot-margin')) {
+  // Batch Management and SKU Status have no dates in the Back Office (saved with an empty start): always today's list, no history.
+  heavyHistory: for (const id of ids.filter(id => heavy.has(id) && id !== 'sales-lot-margin' && saved[id]?.from !== '')) {
     for (const [f, t, end] of parts) {
       const pid = id + '--' + f, had = saved[pid];
-      if (had?.complete && had.from === f && had.to === end && end < day(to, -7)) continue;
+      if (!only.length && had?.complete && had.from === f && had.to === end && end < day(to, -7)) continue;
       if (process.uptime() > 240 * 60) { log('Report Library: time is up; the remaining history parts are read on the next run.'); break heavyHistory; }
       tally[await libraryReport(page, pid, f, t, 40)]++; history++;
     }
   }
   log('Report Library history: ' + history + ' parts read.');
-  log('Report Library done: ' + tally.complete + ' complete, ' + tally.incomplete + ' incomplete, ' + tally.failed + ' failed.');
+  log('Report Library done: ' + tally.complete + ' complete, ' + tally.incomplete + ' incomplete, ' + tally.failed + ' failed, ' + tally.unavailable + ' not shown by the Back Office.');
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, '## Report Library\n\n' + tally.complete + ' complete, ' + tally.incomplete + ' incomplete, ' + tally.failed + ' failed (' + from + ' to ' + to + ')\n');
   if (tally.failed) fail(tally.failed + ' Report Library reports were not saved; their previous copies are kept.');
 }
