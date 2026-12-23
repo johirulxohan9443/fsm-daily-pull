@@ -23,7 +23,7 @@ on:
         required: false
         default: ''
       audit:
-        description: 'Type yes to only check which days each dataset covers since 1 Nov 2026, or since start (no pull)'
+        description: 'Type yes to only check which days each dataset covers since 1 Nov 2026, or since start; or an outlet short code (OCL) to check that outlet (no pull)'
         required: false
         default: ''
       probe:

@@ -21,14 +21,18 @@ let libCode = null, libStatus = '', signedAt = 0;
 const browser = await chromium.launch();
 let context;
 try {
-  if (process.env.AUDIT !== 'yes' && (!BO_USERNAME || !BO_PASSWORD)) fail('Missing BO_USERNAME or BO_PASSWORD secret (Settings → Secrets and variables → Actions).');
+  if (!process.env.AUDIT && (!BO_USERNAME || !BO_PASSWORD)) fail('Missing BO_USERNAME or BO_PASSWORD secret (Settings → Secrets and variables → Actions).');
   if (!ACTIONS_ID_TOKEN_REQUEST_URL) fail('GitHub did not issue a sign-in token: the workflow needs "id-token: write".');
   context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'en-US', timezoneId: 'Asia/Dhaka' });
   // 1. Portal: a one-hour Owner session for this run only, and Auto Publish switched on in this browser.
   await portalSignIn();
-  if (process.env.AUDIT === 'yes') { // coverage check only: no Back Office, nothing is published
+  if (process.env.AUDIT) { // coverage check only: no Back Office, nothing is published
     const { audit } = await import('./data-audit.mjs');
     const get = async path => { const r = await context.request.get(PORTAL + path); return r.ok() ? r.json() : null; };
+    if (process.env.AUDIT !== 'yes') { // an outlet's short code: that outlet only
+      await (await import('./outlet-check.mjs')).outletCheck(get, log, process.env.AUDIT.trim().toUpperCase());
+      process.exit(0);
+    }
     const lines = await audit(get, log);
     if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, '## Data coverage check\n\n' + lines.map(l => '- ' + l).join('\n') + '\n');
     process.exit(0);
