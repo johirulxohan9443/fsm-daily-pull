@@ -31,7 +31,12 @@ export async function outletCheck(get, log, code) {
   show('Stock (item report)', (stock?.rows || []).map(r => [String(stock.at).slice(0, 10), stock.outlets[r[0]]]));
   show('Stock report', (sku?.rows || []).map(r => [sku.day, sku.stores[r[0]]]));
   const proc = (await get('/api/proc'))?.data || {};
-  for (const k of ['pos', 'poList', 'prs', 'rns']) log('Procurement ' + k + ': ' + (proc[k] || []).filter(r => r.some(is)).length + ' rows name this outlet');
+  for (const k of ['pos', 'poList', 'prs', 'rns']) log('Procurement ' + k + ': ' + (proc[k] || []).filter(r => r.some(v => typeof v === 'string' && v.split('|').some(is))).length + ' rows name this outlet');
+  // The Portal credits a name without a place to one outlet only by chance: none should exist.
+  const bare = [...(data.sales || []).map(r => r[12]), ...(data.hourly || []).map(r => r[1]), ...(data.payments || []).map(r => r[1]), ...(data.categories || []).map(r => r[2]), ...(items?.outlets || []), ...(inv?.outlets || []), ...(stock?.outlets || []), ...(sku?.stores || [])].filter(n => norm(n) === 'freshsupermart').length;
+  log('Rows named only "Fresh Super Mart", with no place: ' + bare);
+  const zero = (data.sales || []).filter(r => is(r[1]) && !(r[9] > 0)).map(r => r[0]);
+  log('Daily Sales days with a zero or negative net: ' + (zero.join(', ') || 'none'));
   if (other.size) log('Name differs from the outlet master (matched by its letters only): ' + [...other].join(', '));
   return found;
 }
