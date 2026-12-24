@@ -15,19 +15,19 @@ export async function probeExtension(page, day, log) {
   const run = (body, arg) => page.evaluate(new Function('arg', `return (async()=>{${lib}${body}})()`), arg);
   const num = t => parseFloat(String(t).replace(/[^0-9.\-]/g, '')) || 0;
   await run(`[...document.querySelectorAll('aside a,aside button')].find(e=>txt(e)==='Reports').click();await sleep(3000)`);
-  const net = t => { const N = t.h.findIndex(h => /^net( sales)? \(incl/i.test(h)); return N < 0 ? null : t.rows.reduce((a, q) => a + num(q[N]), 0); };
-  let base = null;
-  for (const r of ['Store Sales Summary', 'Hourly Sales', 'Outlet Payment Methods', 'Item Wise Sales', 'Multi Purpose Report', 'Customer Sales', 'Vendor Sales']) {
-    const x = await run(`if(!await open(arg.r))return null;const e=extSel(),opts=e?[...e.options].length:0;if(!await only())return {opts};const t=await read(arg.d,arg.d);return {opts,kept:/only/i.test(extSel()?.selectedOptions[0]?.text||''),t}`, { r, d: day });
-    if (!x) { log(r + ': tab not found'); continue; }
-    if (!x.t) { log(r + ': filter options ' + x.opts + ', no table'); continue; }
-    const sum = net(x.t); if (base === null) base = sum;
-    log(r + ': filter options ' + x.opts + ', filter kept after Apply ' + x.kept + ', rows on page ' + x.t.rows.length + ' of ' + x.t.n + ', different first cells ' + new Set(x.t.rows.map(q => q[0])).size
-      + ', first cell names a fair ' + x.t.rows.some(q => /fair/i.test(q[0])) + ', adds up to Store Sales Summary ' + (sum === null || x.t.rows.length < x.t.n ? 'not checked' : Math.abs(sum - base) <= Math.max(5, Math.abs(base) * 0.001)));
-    log('  columns: ' + x.t.h.join(' | '));
+  const net = (t, keep = () => true) => { const N = t.h.findIndex(h => /^(net( sales)? \(incl|total$|basket value|net payable)/i.test(h)); return N < 0 ? null : t.rows.filter(keep).reduce((a, q) => a + num(q[N]), 0); };
+  // Views the pull uses: outlet by hour, payment details, one row per bill; the largest page size.
+  const prep = `for(const v of ['outlet-hour','details','bill']){const s=[...main().querySelectorAll('select')].filter(vis).find(s=>[...s.options].some(o=>o.value===v));if(s&&s.value!==v&&!(v==='details'&&arg.r!=='Outlet Payment Methods')){set(s,v);await sleep(900)}}`;
+  const big = `const ps=[...main().querySelectorAll('select')].filter(vis).find(s=>[...s.options].some(o=>o.value==='500'));if(ps&&ps.value!=='500'){set(ps,'500');await sleep(2500)}`;
+  const same = (a, b) => a !== null && Math.abs(a - b) <= Math.max(5, Math.abs(b) * 0.002);
+  let fair = 0, own = 0;
+  for (const [r, pick] of [['Store Sales Summary', 'all'], ['Store Sales Summary', 'only'], ['Hourly Sales', 'only'], ['Outlet Payment Methods', 'only'], ['Item Wise Sales', 'only'], ['Customer Sales', 'only']]) {
+    const x = await run(`if(!await open(arg.r))return null;const o=[...extSel().options].map(o=>txt(o));${prep}if(arg.pick==='only')await only();else{set(extSel(),extSel().options[0].value);await sleep(600)}await read(arg.d,arg.d);${big}return {o,t:await read(arg.d,arg.d)}`, { r, d: day, pick });
+    if (!x?.t) { log(r + ' (' + pick + '): no table'); continue; }
+    const t = x.t, E = t.h.findIndex(h => /^extension/i.test(h)), S = t.h.findIndex(h => /^store name/i.test(h)), named = q => E >= 0 && q[E] && !/^[—–-]$/.test(q[E]);
+    if (pick === 'all') { log('Filter choices: ' + x.o.join(' | ')); const hosts = new Set(t.rows.filter(named).map(q => q[S])); fair = net(t, named); own = net(t, q => hosts.has(q[S]) && !named(q)); }
+    const sum = net(t);
+    log(r + ' (' + pick + '): ' + t.rows.length + ' of ' + (t.n || t.rows.length) + ' rows' + (E >= 0 ? ', named a fair ' + t.rows.filter(named).length : '') + ', total = fair rows ' + same(sum, fair) + ', = host outlet with fair ' + same(sum, fair + own) + ', = host outlet alone ' + same(sum, own));
+    log('  columns: ' + t.h.join(' | '));
   }
-  const d = (n) => new Date(Date.parse(day) + n * 864e5).toISOString().slice(0, 10);
-  const spans = [['2026-11-01', '2026-11-30'], ['2026-12-01', d(-14)], ...Array.from({ length: 15 }, (_, i) => [d(i - 13), d(i - 13)])].filter(([a, b]) => a <= b);
-  const seen = await run(`await open('Store Sales Summary');await only();const out=[];for(const [a,b] of arg){const t=await read(a,b);const E=t?t.h.findIndex(h=>/^extension/i.test(h)):-1;out.push([a,b,t?t.rows.length:-1,t&&E>=0?new Set(t.rows.map(q=>q[1]+q[E])).size:0])}return out`, spans);
-  seen.forEach(([a, b, n, k]) => log(a + (b === a ? '' : ' to ' + b) + ': ' + (n < 0 ? 'no table' : n + ' extension rows, ' + k + ' outlet-extension pairs')));
 }
