@@ -142,7 +142,7 @@ try {
   await page.exposeFunction('__fsmStage', t => {
     if (!t || t === stages.at(-1)) return;
     stages.push(t);
-    const step = (t.match(/^(Sales|Hourly|Payments|Categor\w*|Procurement[^:·]*|Stock|Customers|Extraction|Sent|Published|Opening|Navigating)/) || [''])[0];
+    const step = (t.match(/^(Sales|Hourly|Payments|Fairs|Categor\w*|Procurement[^:·]*|Stock|Customers|Extraction|Sent|Published|Opening|Navigating)/) || [''])[0];
     if (step && step !== shown) { shown = step; log(step + (/failed|skipped/i.test(t) ? ' ⚠ ' + publicText(t) : '')); }
     else if (/failed|skipped/i.test(t)) log('⚠ ' + publicText(t));
   });

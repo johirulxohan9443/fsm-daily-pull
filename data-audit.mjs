@@ -69,6 +69,14 @@ export async function audit(get, log) {
   cover('Payment Methods', [...pay.keys()]);
   recon('Payments vs Back-Office Daily Sales net', pay, boNet, 0.97, 1.03);
 
+  // Fairs (Back Office "Extension"): each detail report of a day against the fair's own daily sales. Counts and agreement only.
+  const fNet = sum(); for (const r of data.fairSales || []) if (isDay(r[0])) add(fNet, r[0], r[10]);
+  say('Fair days: ' + short(want.filter(d => fNet.has(d))));
+  for (const [key, i] of [['fairHourly', 9], ['fairPayments', 5], ['fairItems', 10]]) {
+    const m = sum(); for (const r of data[key] || []) if (isDay(r[0])) add(m, r[0], r[i]);
+    say(key + ': ' + (data[key] || []).length + ' rows'); recon(key + ' vs fairSales', m, fNet, 0.99, 1.01);
+  }
+
   // Category Mix: [month, through, outletName, dept, cat, net, gp, qty] (month-to-date blocks)
   const catM = new Map();
   for (const r of data.categories || []) { const k = r[0]; const c = catM.get(k) || { through: '', net: 0, n: 0 }; if (r[1] > c.through) c.through = r[1]; c.net += Number(r[5]) || 0; c.n++; catM.set(k, c); }
