@@ -24,13 +24,6 @@ try {
   if (!process.env.AUDIT && (!BO_USERNAME || !BO_PASSWORD)) fail('Missing BO_USERNAME or BO_PASSWORD secret (Settings → Secrets and variables → Actions).');
   if (!ACTIONS_ID_TOKEN_REQUEST_URL) fail('GitHub did not issue a sign-in token: the workflow needs "id-token: write".');
   context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'en-US', timezoneId: 'Asia/Dhaka' });
-  if (['survey', 'detail'].includes(process.env.PROBE)) { // Back Office only: nothing is read from or sent to the Portal
-    const pages = [];
-    for (let i = 0; i < 3; i++) { const p = await context.newPage(); p.on('dialog', d => d.dismiss().catch(() => {})); await openBackOffice(p); pages.push(p); }
-    if (process.env.PROBE === 'survey') await (await import('./probe-survey.mjs')).probeSurvey(pages, log);
-    else await (await import('./probe-detail.mjs')).probeDetail(pages, log);
-    process.exit(0);
-  }
   // 1. Portal: a one-hour Owner session for this run only, and Auto Publish switched on in this browser.
   await portalSignIn();
   if (process.env.AUDIT) { // coverage check only: no Back Office, nothing is published
@@ -229,7 +222,7 @@ async function libraryCode(page) {
   const { CATALOG, HEAVY, WHOLE, GONE } = new Function(lib.slice(g, c) + h + (w || 'const WHOLE=null;') + (x || 'const GONE=new Set();') + 'return {CATALOG,HEAVY,WHOLE,GONE};')();
   await page.exposeFunction('__fsmLibStage', t => { libStatus = t; });
   await watchLibrary(page);
-  return libCode = { pull: lib.slice(a, b), catalog: Object.fromEntries(CATALOG.map(r => [r.id, { id: r.id, g: r.g, r: r.r }])), heavy: HEAVY, whole: WHOLE, gone: GONE };
+  return libCode = { pull: lib.slice(a, b), catalog: Object.fromEntries(CATALOG.map(r => [r.id, { id: r.id, g: r.g, r: r.r, m: r.m, t: r.t, now: r.now }])), heavy: HEAVY, whole: WHOLE, gone: GONE };
 }
 
 // Follows the Library's status box; a function, not a const: the main block above runs before this line.
@@ -316,7 +309,7 @@ async function pullLibrary(page) {
     // A dated report no Portal page needs from the first day: each closed month is saved once as its own record
     // ("<id>--<month start>"), then the nightly record reads the current month only. If a month could not be
     // saved completely, the nightly record keeps reading from the start, so no day is lost.
-    if (back === null && whole && !whole.has(id) && saved[id]?.from) {
+    if (back === null && whole && !whole.has(id) && !catalog[id].now && saved[id]?.from) {
       let sealed = true;
       for (let m = from; m.slice(0, 7) < to.slice(0, 7); m = day(m.slice(0, 7) + '-28', 4).slice(0, 7) + '-01') {
         const end = day(day(m.slice(0, 7) + '-28', 4).slice(0, 7) + '-01', -1), pid = id + '--' + m, had = saved[pid];
