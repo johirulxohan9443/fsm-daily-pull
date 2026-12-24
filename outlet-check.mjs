@@ -35,6 +35,16 @@ export async function outletCheck(get, log, code) {
   // The Portal credits a name without a place to one outlet only by chance: none should exist.
   const bare = [...(data.sales || []).map(r => r[12]), ...(data.hourly || []).map(r => r[1]), ...(data.payments || []).map(r => r[1]), ...(data.categories || []).map(r => r[2]), ...(items?.outlets || []), ...(inv?.outlets || []), ...(stock?.outlets || []), ...(sku?.stores || [])].filter(n => norm(n) === 'freshsupermart').length;
   log('Rows named only "Fresh Super Mart", with no place: ' + bare);
+  // Each Back Office report against Daily Sales, for this outlet: ratios only, no amounts.
+  const sums = rows => rows.reduce((m, [d, name, v]) => { if (is(name)) m[d] = (m[d] || 0) + (Number(v) || 0); return m; }, {});
+  const sale = f => sums((data.sales || []).map(r => [r[0], is(r[1]) ? r[1] : r[12], f(r)]));
+  const net = sale(r => r[9]), exVat = sale(r => r[9] - (r[5] || 0)), bills = sale(r => r[10]);
+  const ratio = (name, part, base) => log(name + ': ' + (days.filter(d => base[d] || part[d]).map(d => d.slice(5) + ' = ' + (base[d] ? ((part[d] || 0) / base[d] * 100).toFixed(1) + '%' : 'no sales')).join(', ') || 'no days'));
+  ratio('Hourly Sales vs Daily Sales', sums((data.hourly || []).map(r => [r[0], r[1], r[8]])), net);
+  ratio('Payments vs Daily Sales', sums((data.payments || []).map(r => [r[0], r[1], r[4]])), net);
+  ratio('Item sales vs Daily Sales without VAT', sums((items?.rows || []).map(r => [date(r), items.outlets[r[1]], r[4]])), exVat);
+  ratio('Invoice totals vs Daily Sales', sums((inv?.rows || []).map(r => [date(r), inv.outlets[r[2]], (r[4] ? -1 : 1) * Math.abs(Number(r[9]) || 0)])), net);
+  ratio('Invoice count vs Daily Sales bills', sums((inv?.rows || []).map(r => [date(r), inv.outlets[r[2]], r[4] ? 0 : 1])), bills);
   const zero = (data.sales || []).filter(r => is(r[1]) && !(r[9] > 0)).map(r => r[0]);
   log('Daily Sales days with a zero or negative net: ' + (zero.join(', ') || 'none'));
   if (other.size) log('Name differs from the outlet master (matched by its letters only): ' + [...other].join(', '));
