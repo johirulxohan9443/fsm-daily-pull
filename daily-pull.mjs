@@ -222,7 +222,7 @@ async function libraryCode(page) {
   const { CATALOG, HEAVY, WHOLE, GONE } = new Function(lib.slice(g, c) + h + (w || 'const WHOLE=null;') + (x || 'const GONE=new Set();') + 'return {CATALOG,HEAVY,WHOLE,GONE};')();
   await page.exposeFunction('__fsmLibStage', t => { libStatus = t; });
   await watchLibrary(page);
-  return libCode = { pull: lib.slice(a, b), catalog: Object.fromEntries(CATALOG.map(r => [r.id, { id: r.id, g: r.g, r: r.r }])), heavy: HEAVY, whole: WHOLE, gone: GONE };
+  return libCode = { pull: lib.slice(a, b), catalog: Object.fromEntries(CATALOG.map(r => [r.id, { id: r.id, g: r.g, r: r.r, m: r.m, t: r.t, now: r.now }])), heavy: HEAVY, whole: WHOLE, gone: GONE };
 }
 
 // Follows the Library's status box; a function, not a const: the main block above runs before this line.
@@ -309,7 +309,7 @@ async function pullLibrary(page) {
     // A dated report no Portal page needs from the first day: each closed month is saved once as its own record
     // ("<id>--<month start>"), then the nightly record reads the current month only. If a month could not be
     // saved completely, the nightly record keeps reading from the start, so no day is lost.
-    if (back === null && whole && !whole.has(id) && saved[id]?.from) {
+    if (back === null && whole && !whole.has(id) && !catalog[id].now && saved[id]?.from) {
       let sealed = true;
       for (let m = from; m.slice(0, 7) < to.slice(0, 7); m = day(m.slice(0, 7) + '-28', 4).slice(0, 7) + '-01') {
         const end = day(day(m.slice(0, 7) + '-28', 4).slice(0, 7) + '-01', -1), pid = id + '--' + m, had = saved[pid];
