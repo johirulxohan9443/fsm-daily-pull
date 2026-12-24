@@ -3,7 +3,7 @@
 const norm = s => String(s ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '');
 
 export async function outletCheck(get, log, code) {
-  const master = ((await get('/api/master'))?.outlets || []).find(o => o.code === code);
+  const all = (await get('/api/master'))?.outlets || [], master = all.find(o => o.code === code);
   if (!master) throw Error('No outlet with this short code in the outlet master.');
   log(code + ' in the outlet master: ' + (master.status || '-') + ', ' + (master.main ? 'Main' : 'Other') + ' outlets.');
   const keys = new Set([master.code, master.storeCode, master.full, ...String(master.aliases || '').split(/\s*[,;|]\s*(?=[A-Za-z])/)].map(norm).filter(n => n && n !== 'freshsupermart'));
@@ -35,16 +35,25 @@ export async function outletCheck(get, log, code) {
   // The Portal credits a name without a place to one outlet only by chance: none should exist.
   const bare = [...(data.sales || []).map(r => r[12]), ...(data.hourly || []).map(r => r[1]), ...(data.payments || []).map(r => r[1]), ...(data.categories || []).map(r => r[2]), ...(items?.outlets || []), ...(inv?.outlets || []), ...(stock?.outlets || []), ...(sku?.stores || [])].filter(n => norm(n) === 'freshsupermart').length;
   log('Rows named only "Fresh Super Mart", with no place: ' + bare);
-  // Each Back Office report against Daily Sales, for this outlet: ratios only, no amounts.
-  const sums = rows => rows.reduce((m, [d, name, v]) => { if (is(name)) m[d] = (m[d] || 0) + (Number(v) || 0); return m; }, {});
-  const sale = f => sums((data.sales || []).map(r => [r[0], is(r[1]) ? r[1] : r[12], f(r)]));
-  const net = sale(r => r[9]), exVat = sale(r => r[9] - (r[5] || 0)), bills = sale(r => r[10]);
-  const ratio = (name, part, base) => log(name + ': ' + (days.filter(d => base[d] || part[d]).map(d => d.slice(5) + ' = ' + (base[d] ? ((part[d] || 0) / base[d] * 100).toFixed(1) + '%' : 'no sales')).join(', ') || 'no days'));
+  // Each Back Office report against Daily Sales: this outlet's ratio, then the range over the other outlets (no amounts).
+  const codes = new Map(all.flatMap(o => [o.code, o.storeCode, o.full, ...String(o.aliases || '').split(/\s*[,;|]\s*(?=[A-Za-z])/)].map(norm).filter(n => n && n !== 'freshsupermart').map(n => [n, o.code])));
+  const sums = rows => rows.reduce((m, [d, name, v]) => { const k = d + '|' + (is(name) ? code : codes.get(norm(name))); m[k] = (m[k] || 0) + (Number(v) || 0); return m; }, {});
+  const sale = f => sums((data.sales || []).map(r => [r[0], is(r[1]) || codes.has(norm(r[1])) ? r[1] : r[12], f(r)]));
+  const net = sale(r => r[9]), exVat = sale(r => r[9] - (r[5] || 0)), bills = sale(r => r[10]), units = sale(r => r[3]);
+  const pct = x => (x * 100).toFixed(1) + '%';
+  const ratio = (name, part, base) => log(name + ': ' + (days.filter(d => base[d + '|' + code] || part[d + '|' + code]).map(d => {
+    const own = base[d + '|' + code], rest = Object.keys(part).filter(k => k.startsWith(d) && k !== d + '|' + code && base[k] > 0).map(k => part[k] / base[k]);
+    return d.slice(5) + ' = ' + (own ? pct((part[d + '|' + code] || 0) / own) : 'no sales') + (rest.length ? ' (others ' + pct(Math.min(...rest)) + ' to ' + pct(Math.max(...rest)) + ')' : '');
+  }).join(', ') || 'no days'));
+  const itemRows = i => sums((items?.rows || []).map(r => [date(r), items.outlets[r[1]], r[i]])), invRows = f => sums((inv?.rows || []).map(r => [date(r), inv.outlets[r[2]], f(r)]));
   ratio('Hourly Sales vs Daily Sales', sums((data.hourly || []).map(r => [r[0], r[1], r[8]])), net);
   ratio('Payments vs Daily Sales', sums((data.payments || []).map(r => [r[0], r[1], r[4]])), net);
-  ratio('Item sales vs Daily Sales without VAT', sums((items?.rows || []).map(r => [date(r), items.outlets[r[1]], r[4]])), exVat);
-  ratio('Invoice totals vs Daily Sales', sums((inv?.rows || []).map(r => [date(r), inv.outlets[r[2]], (r[4] ? -1 : 1) * Math.abs(Number(r[9]) || 0)])), net);
-  ratio('Invoice count vs Daily Sales bills', sums((inv?.rows || []).map(r => [date(r), inv.outlets[r[2]], r[4] ? 0 : 1])), bills);
+  ratio('Item sales vs Daily Sales without VAT', itemRows(4), exVat);
+  ratio('Item units vs Daily Sales units', itemRows(3), units);
+  ratio('Invoice totals vs Daily Sales', invRows(r => (r[4] ? -1 : 1) * Math.abs(Number(r[9]) || 0)), net);
+  ratio('Invoice count vs Daily Sales bills', invRows(r => r[4] ? 0 : 1), bills);
+  show('Item rows with units or sales (the rest are stock movements)', (items?.rows || []).filter(r => r[3] || r[4]).map(r => [date(r), items.outlets[r[1]]]));
+  show('Return invoices', (inv?.rows || []).filter(r => r[4]).map(r => [date(r), inv.outlets[r[2]]]));
   const zero = (data.sales || []).filter(r => is(r[1]) && !(r[9] > 0)).map(r => r[0]);
   log('Daily Sales days with a zero or negative net: ' + (zero.join(', ') || 'none'));
   if (other.size) log('Name differs from the outlet master (matched by its letters only): ' + [...other].join(', '));
