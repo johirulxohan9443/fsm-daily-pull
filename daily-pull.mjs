@@ -27,7 +27,7 @@ try {
   if (process.env.PROBE === 'extension') { // Back Office only: nothing is read from or sent to the Portal
     const page = await context.newPage(), last = new Date(Date.now() + 6 * 36e5 - 864e5).toISOString().slice(0, 10);
     await openBackOffice(page);
-    await (await import('./probe-extension.mjs')).probeExtension(page, (process.env.PULL_FROM || '').trim() || last, (process.env.PULL_TO || '').trim() || last, log);
+    await (await import('./probe-extension.mjs')).probeExtension(page, (process.env.PULL_FROM || '').trim() || last, log);
     process.exit(0);
   }
   // 1. Portal: a one-hour Owner session for this run only, and Auto Publish switched on in this browser.

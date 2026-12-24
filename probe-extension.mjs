@@ -1,50 +1,33 @@
-// Diagnostic (Run workflow → probe = extension, start / end): opens every Back Office report tab and prints which
-// ones carry the Extension column (fairs such as "UCB Fair" run by an outlet) or an extension filter, then how
-// the extension rows sit beside the outlet's own rows in Store Sales Summary. Labels, counts and shares only.
-export async function probeExtension(page, from, to, log) {
-  const hits = new Map();
-  page.on('response', async r => {
-    if (!/json/.test(r.headers()['content-type'] || '')) return;
-    const text = await r.text().catch(() => ''), keys = [...new Set(text.match(/"[A-Za-z_]*(?:extension|fair)[A-Za-z_]*"\s*:/gi) || [])];
-    if (keys.length) hits.set(new URL(r.url()).pathname.split('/').pop().replace(/\d/g, '#'), keys.join(' '));
-  });
+// Diagnostic (Run workflow → probe = extension, start = one day): sets the Back Office's own Sales filter to
+// "Extensions only" (fairs run by an outlet) and checks how each Sales report answers. The log is public: it
+// shows column names, row counts and yes/no checks only, never a row, a name, an amount or a share.
+export async function probeExtension(page, day, log) {
   const lib = `const sleep=ms=>new Promise(r=>setTimeout(r,ms)),txt=e=>String(e?.innerText||e?.textContent||'').replace(/\\s+/g,' ').trim(),main=()=>document.querySelector('main')||document.body,vis=e=>e.getClientRects().length>0,
     tabs=()=>[...main().querySelectorAll('[role=tab]')].filter(vis),
-    look=()=>({heads:[...main().querySelectorAll('table')].filter(vis).map(t=>[...t.querySelectorAll('thead th')].map(txt)),fair:(main().innerText.match(/[^\\n\\t]{0,20}\\bfair\\b[^\\n\\t]{0,10}/gi)||[]).slice(0,3),ext:(main().innerText.match(/[^\\n\\t]{0,20}extension[^\\n\\t]{0,20}/gi)||[]).slice(0,3),sel:[...main().querySelectorAll('select')].filter(vis).map(s=>[...s.options].map(o=>o.text).filter(t=>/fair|extension/i.test(t))).flat()});`;
+    set=(el,v)=>{Object.getOwnPropertyDescriptor((el instanceof HTMLSelectElement?HTMLSelectElement:HTMLInputElement).prototype,'value').set.call(el,v);el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}))},
+    extSel=()=>[...main().querySelectorAll('select')].filter(vis).find(s=>[...s.options].some(o=>/^extensions only$/i.test(o.text.trim()))),
+    busy=()=>/Loading/.test(main().innerText);
+    const open=async r=>{tabs().find(e=>txt(e)==='Sales').click();await sleep(2000);const t=tabs().find(e=>txt(e)===r);if(!t)return false;t.click();await sleep(3000);for(let i=0;i<60&&busy();i++)await sleep(500);return true};
+    const read=async(a,b)=>{const ds=[...main().querySelectorAll('input[type=date]')].filter(vis);if(ds.length>1){if(ds[1].value&&a>ds[1].value){set(ds[1],b);await sleep(150);set(ds[0],a)}else{set(ds[0],a);await sleep(150);set(ds[1],b)}await sleep(300)}
+      const ap=[...main().querySelectorAll('button')].find(x=>vis(x)&&/^apply\\b/i.test(txt(x)));if(ap&&!ap.disabled)ap.click();await sleep(1500);for(let i=0;i<120&&busy();i++)await sleep(500);await sleep(800);
+      const t=[...main().querySelectorAll('table')].filter(vis)[0];return t?{h:[...t.querySelectorAll('thead th')].map(txt),rows:[...t.querySelectorAll('tbody tr')].map(r=>[...r.children].map(txt)).filter(q=>q.length>3&&!/^(grand )?total/i.test(q[0])),n:+((main().innerText.match(/([\\d,]+)\\s+rows/)||[])[1]||'0').replace(/,/g,'')}:null};
+    const only=async()=>{const e=extSel();if(!e)return false;set(e,[...e.options].find(o=>/^extensions only$/i.test(o.text.trim())).value);await sleep(600);return true};`;
   const run = (body, arg) => page.evaluate(new Function('arg', `return (async()=>{${lib}${body}})()`), arg);
-  const menus = await page.evaluate(() => [...document.querySelectorAll('aside a,aside button')].filter(e => e.getClientRects().length).map(e => e.textContent.replace(/\s+/g, ' ').trim()).filter(t => t && t.length < 40));
-  log('Menu: ' + menus.join(' | '));
-  const groups = await run(`[...document.querySelectorAll('aside a,aside button')].find(e=>txt(e)==='Reports').click();await sleep(3000);return tabs().map(txt)`);
-  log('Report groups: ' + groups.join(' | '));
-  const show = (name, x) => { const h = x.heads.filter(a => a.some(c => /extension|fair/i.test(c))); if (h.length || x.fair.length || x.ext.length || x.sel.length) log('FOUND ' + name + ': ' + JSON.stringify({ ...x, heads: h }).replace(/\d[\d,]*\.\d+/g, '#')); };
-  for (const g of groups) {
-    const inner = await run(`const t=tabs().find(e=>txt(e)===arg);if(!t)return [];t.click();await sleep(2500);return tabs().map(txt)`, g);
-    const reps = inner.filter(t => !groups.includes(t));
-    show(g, await run('return look()'));
-    for (const r of reps) {
-      show(g + ' › ' + r, await run(`const t=tabs().find(e=>txt(e)===arg);if(!t)return look();t.click();await sleep(1500);for(let i=0;i<40&&/Loading/.test(main().innerText);i++)await sleep(500);await sleep(500);return look()`, r));
-    }
-    log(g + ': ' + reps.length + ' report tabs seen');
-  }
-  // Store Sales Summary, one range: which outlets have extension rows, and are they on top of the outlet's own row?
-  const s = await run(`const go=async t=>{const e=tabs().find(e=>txt(e)===t);if(e){e.click();await sleep(2500)}return !!e};await go('Sales');await go('Store Sales Summary');
-    const set=(el,v,P)=>{Object.getOwnPropertyDescriptor((P||HTMLInputElement).prototype,'value').set.call(el,v);el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}))};
-    const out=[];for(let d=arg.from;d<=arg.to;d=new Date(Date.parse(d)+864e5).toISOString().slice(0,10)){
-      const ps=[...main().querySelectorAll('select')].filter(vis).find(s=>[...s.options].some(o=>o.value==='500'));if(ps&&ps.value!=='500'){set(ps,'500',HTMLSelectElement);await sleep(600)}
-      const [a,b]=[...main().querySelectorAll('input[type=date]')].filter(vis);if(b.value&&d>b.value){set(b,d);await sleep(100);set(a,d)}else{set(a,d);await sleep(100);set(b,d)}await sleep(200);
-      const ap=[...main().querySelectorAll('button')].find(x=>vis(x)&&txt(x)==='Apply');if(ap&&!ap.disabled)ap.click();await sleep(1500);for(let i=0;i<60&&/Loading/.test(main().innerText);i++)await sleep(400);await sleep(500);
-      const t=[...main().querySelectorAll('table')].filter(vis)[0];if(!t){out.push({d,none:1});continue}
-      const h=[...t.querySelectorAll('thead th')].map(txt);out.push({d,h,rows:[...t.querySelectorAll('tbody tr')].map(r=>[...r.children].map(txt))})}
-    return out`, { from, to });
   const num = t => parseFloat(String(t).replace(/[^0-9.\-]/g, '')) || 0;
-  if (s[0]?.h) log('Store Sales Summary columns: ' + s[0].h.join(' | '));
-  for (const { d, h, rows, none } of s) {
-    if (none) { log(d + ': no table'); continue; }
-    const c = k => h.findIndex(x => x.toLowerCase().startsWith(k)), E = c('extension'), I = c('store name'), G = c('segment'), N = c('net sales (incl'), B = c('bills');
-    if (E < 0) { log(d + ': no Extension column'); continue; }
-    const ex = rows.filter(r => r[E] && !/^[—-]$/.test(r[E]) && !/^total/i.test(r[0]));
-    log(d + ': ' + rows.length + ' rows, ' + ex.length + ' with an extension' + ex.map(r => { const own = rows.filter(q => q[I] === r[I] && q[G] === r[G] && q !== r); return ' ; ' + r[I] + ' / ' + r[G] + ' / ' + r[E] + ' = ' + Math.round(100 * num(r[N]) / ((own.reduce((x, q) => x + num(q[N]), 0) + num(r[N])) || 1)) + '% of the outlet-segment, own rows ' + own.length + ', bills ' + (num(r[B]) > 0 ? 'yes' : 'none'); }).join(''));
+  await run(`[...document.querySelectorAll('aside a,aside button')].find(e=>txt(e)==='Reports').click();await sleep(3000)`);
+  const net = t => { const N = t.h.findIndex(h => /^net( sales)? \(incl/i.test(h)); return N < 0 ? null : t.rows.reduce((a, q) => a + num(q[N]), 0); };
+  let base = null;
+  for (const r of ['Store Sales Summary', 'Hourly Sales', 'Outlet Payment Methods', 'Item Wise Sales', 'Multi Purpose Report', 'Customer Sales', 'Vendor Sales']) {
+    const x = await run(`if(!await open(arg.r))return null;const e=extSel(),opts=e?[...e.options].length:0;if(!await only())return {opts};const t=await read(arg.d,arg.d);return {opts,kept:/only/i.test(extSel()?.selectedOptions[0]?.text||''),t}`, { r, d: day });
+    if (!x) { log(r + ': tab not found'); continue; }
+    if (!x.t) { log(r + ': filter options ' + x.opts + ', no table'); continue; }
+    const sum = net(x.t); if (base === null) base = sum;
+    log(r + ': filter options ' + x.opts + ', filter kept after Apply ' + x.kept + ', rows on page ' + x.t.rows.length + ' of ' + x.t.n + ', different first cells ' + new Set(x.t.rows.map(q => q[0])).size
+      + ', first cell names a fair ' + x.t.rows.some(q => /fair/i.test(q[0])) + ', adds up to Store Sales Summary ' + (sum === null || x.t.rows.length < x.t.n ? 'not checked' : Math.abs(sum - base) <= Math.max(5, Math.abs(base) * 0.001)));
+    log('  columns: ' + x.t.h.join(' | '));
   }
-  await page.waitForTimeout(1500);
-  log('Answers that carry an extension field: ' + ([...hits].map(([k, v]) => k + ' [' + v + ']').join(' ; ') || 'none'));
+  const d = (n) => new Date(Date.parse(day) + n * 864e5).toISOString().slice(0, 10);
+  const spans = [['2026-11-01', '2026-11-30'], ['2026-12-01', d(-14)], ...Array.from({ length: 15 }, (_, i) => [d(i - 13), d(i - 13)])].filter(([a, b]) => a <= b);
+  const seen = await run(`await open('Store Sales Summary');await only();const out=[];for(const [a,b] of arg){const t=await read(a,b);const E=t?t.h.findIndex(h=>/^extension/i.test(h)):-1;out.push([a,b,t?t.rows.length:-1,t&&E>=0?new Set(t.rows.map(q=>q[1]+q[E])).size:0])}return out`, spans);
+  seen.forEach(([a, b, n, k]) => log(a + (b === a ? '' : ' to ' + b) + ': ' + (n < 0 ? 'no table' : n + ' extension rows, ' + k + ' outlet-extension pairs')));
 }

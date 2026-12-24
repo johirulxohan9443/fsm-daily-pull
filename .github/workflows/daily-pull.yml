@@ -27,7 +27,7 @@ on:
         required: false
         default: ''
       probe:
-        description: 'Diagnostic (no pull): hourly = Hourly Sales table layout; library = what each library_only report page shows; extension = which reports carry the Extension (fair) column'
+        description: 'Diagnostic (no pull): hourly = Hourly Sales table layout; library = what each library_only report page shows; extension = how each Sales report answers the Extensions only (fair) filter'
         required: false
         default: ''
       stock_history:
