@@ -24,10 +24,11 @@ try {
   if (!process.env.AUDIT && (!BO_USERNAME || !BO_PASSWORD)) fail('Missing BO_USERNAME or BO_PASSWORD secret (Settings → Secrets and variables → Actions).');
   if (!ACTIONS_ID_TOKEN_REQUEST_URL) fail('GitHub did not issue a sign-in token: the workflow needs "id-token: write".');
   context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'en-US', timezoneId: 'Asia/Dhaka' });
-  if (process.env.PROBE === 'survey') { // Back Office only: nothing is read from or sent to the Portal
+  if (['survey', 'detail'].includes(process.env.PROBE)) { // Back Office only: nothing is read from or sent to the Portal
     const pages = [];
     for (let i = 0; i < 3; i++) { const p = await context.newPage(); p.on('dialog', d => d.dismiss().catch(() => {})); await openBackOffice(p); pages.push(p); }
-    await (await import('./probe-survey.mjs')).probeSurvey(pages, log);
+    if (process.env.PROBE === 'survey') await (await import('./probe-survey.mjs')).probeSurvey(pages, log);
+    else await (await import('./probe-detail.mjs')).probeDetail(pages, log);
     process.exit(0);
   }
   // 1. Portal: a one-hour Owner session for this run only, and Auto Publish switched on in this browser.

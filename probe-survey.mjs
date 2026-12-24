@@ -13,7 +13,7 @@ export async function probeSurvey(pages, log) {
   // One page as it stands: what a reader can choose and which columns come back.
   const show = async (run, name, known) => {
     const r = await run(`await settle(30000);const own=e=>vis(e)&&!e.closest('table,[role=tablist],aside');
-      return {loading:/Loading/.test(main().innerText),heads:[...main().querySelectorAll('h1,h2,h3,h4')].filter(vis).map(e=>txt(e).slice(0,60)).slice(0,14),
+      return {loading:/Loading/.test(main().innerText),heads:[...main().querySelectorAll('h1,h2,h3,h4')].filter(vis).map(e=>txt(e).slice(0,60)).filter(t=>!/^good /i.test(t)).slice(0,14),
       tabs:tabs().map(txt).filter(t=>!arg.includes(t)),dates:[...main().querySelectorAll('input[type=date],input[type=month]')].filter(vis).length,
       sel:[...main().querySelectorAll('select')].filter(vis).map(s=>s.options.length<=6?'['+[...s.options].map(txt).join('/')+']':'['+txt(s.options[0])+' +'+(s.options.length-1)+']'),
       btn:[...main().querySelectorAll('button')].filter(b=>own(b)&&b.getAttribute('role')!=='tab').map(b=>txt(b).slice(0,24)||b.title||b.getAttribute('aria-label')||'').filter((t,i,a)=>t&&a.indexOf(t)===i).slice(0,24),
