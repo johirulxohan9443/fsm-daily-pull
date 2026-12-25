@@ -206,7 +206,11 @@ async function openBackOffice(page) {
     await page.locator('input:visible:not([type=password]):not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=button])').first().fill(BO_USERNAME);
     await password.fill(BO_PASSWORD);
     await password.press('Enter');
-    await password.waitFor({ state: 'hidden', timeout: 60000 }).catch(() => fail('Back Office sign-in did not finish. Check BO_USERNAME and BO_PASSWORD.'));
+    // Say what the sign-in page shows (e.g. a wrong-password or locked-account notice), never what was typed.
+    await password.waitFor({ state: 'hidden', timeout: 60000 }).catch(async () => {
+      const note = await page.locator('[role=alert], .error, .alert, .toast, [class*=error], [class*=invalid]').allInnerTexts().catch(() => []);
+      fail('Back Office sign-in did not finish' + (note.join(' ').trim() ? ' (page says: ' + publicText(note.join(' ').split(BO_USERNAME).join('•••')).slice(0, 160) + ')' : ' (no message on the page)') + '. Check BO_USERNAME and BO_PASSWORD.');
+    });
   }
   await nav.waitFor({ timeout: 60000 }).catch(() => fail('Back Office menu did not appear after sign-in.'));
   await page.waitForTimeout(3000);
