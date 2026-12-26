@@ -2,12 +2,12 @@ name: Daily pull
 # Library runs get their own title, so the checks below can tell them from the morning pull.
 run-name: ${{ inputs.library == 'yes' && 'Report Library' || 'Daily pull' }}
 
-# Every morning at 7:45 Dhaka time (01:45 UTC), so the data is in by about 8:00. GitHub drops or
-# delays many runs set exactly on the hour, so this avoids :00. It can still start a few minutes late.
+# Once a day, just after midnight Dhaka time (00:15 = 18:15 UTC), so the day that just closed comes in whole.
+# GitHub drops or delays many runs set exactly on the hour, so this avoids :00. It can still start late.
 # From the phone: GitHub app → fsm-daily-pull → Actions → Daily pull → Run workflow.
 on:
   schedule:
-    - cron: '45 1 * * *'
+    - cron: '15 18 * * *'
   workflow_dispatch:
     inputs:
       from:
@@ -49,7 +49,7 @@ on:
 
 permissions:
   contents: write # only for the monthly keep-alive commit below
-  actions: write # to start today's 30-minute sales loop at the end
+  actions: write # to start the night's Report Library pull at the end
   id-token: write # the Portal recognises this robot by GitHub's signed token
 
 concurrency:
@@ -115,9 +115,12 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add .keepalive && git commit -m "Keep the daily schedule active" && git push
-      # Starts (or, if it is already running, queues) the 30-minute today-sales loop for the day.
-      - name: Start today's 30-minute sales loop
-        if: always() && inputs.stock_history != 'yes' && inputs.library != 'yes'
+      # After the night's normal pull, start (queue) the Report Library pull once a night. The 30-minute loop is off (26 Dec 2026).
+      - name: Start the night's Report Library pull
+        if: always() && inputs.from == '' && inputs.library != 'yes' && inputs.stock_history != 'yes' && inputs.audit == '' && inputs.probe == '' && inputs.only_new_items == '' && inputs.test_read == ''
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run today-sales.yml -R "$GITHUB_REPOSITORY" --ref main
+        run: |
+          since=$(date -u -d '-12 hours' +%Y-%m-%dT%H:%M:%SZ)
+          n=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/daily-pull.yml/runs?created=>=$since" -q '[.workflow_runs[] | select(.display_title == "Report Library")] | length')
+          [ "$n" = 0 ] && gh workflow run daily-pull.yml -R "$GITHUB_REPOSITORY" --ref main -f library=yes || echo "A Report Library run already started in the last 12 hours."
