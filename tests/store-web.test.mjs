@@ -1,0 +1,25 @@
+import assert from 'node:assert/strict';
+import { REPORTS, readReport } from '../store-web.mjs';
+const outlets = [{ id: 'a 1', name: 'Outlet A' }, { id: 'b', name: 'Outlet B' }], by = Object.fromEntries(REPORTS.map(r => [r.id.replace('store-web-', ''), r]));
+const answers = {
+  expiring: { batches: [{ sku: '1', itemName: 'Milk', expiryDate: '2027-01-02', onHandQty: 3, daysToExpiry: 4, expired: false, mrpMinor: 10050, tpMinor: 9000, vendorName: null, batchNo: 'x' }] },
+  shortfalls: { shortfalls: [{ requisitionNo: 'R1', createdAtIso: '2026-12-27T20:00:00Z', closedAtIso: null, lines: [{ itemId: 'i', itemName: 'Rice', shortfallQty: 2 }, { itemId: 'j', itemName: 'Oil', shortfallQty: 1 }] }] },
+  'negative-balances': { rows: [{ sku: '2', itemName: 'Egg', onHandQuantity: -4, updatedAtIso: '2026-12-28T01:00:00Z' }] },
+  'write-offs': { writeOffs: [{ writeOffNo: 'W1', sku: '3', name: 'Bread', quantity: 1, valueMinor: 700, status: 'posted', createdAtIso: '2026-12-28T01:00:00Z' }] },
+};
+const asked = [], get = async p => { asked.push(p); return answers[Object.keys(answers).find(k => p.includes('/' + k + '?'))]; };
+for (const rep of REPORTS) {
+  const r = await readReport(rep, outlets, get);
+  assert.ok(r.rows.length >= 2 && r.rows.every(x => x.length === rep.headers.length), rep.id + ': a value per column');
+  assert.deepEqual([...new Set(r.rows.map(x => x[0]))], ['Outlet A', 'Outlet B']);
+  assert.ok(!/cost|TP\b/i.test(rep.headers.join()), 'purchase cost is not sent: every portal user can open these');
+}
+assert.ok(asked.every(p => /^\/v1\/[a-z/-]+\?/.test(p)) && asked.some(p => p.endsWith('a%201')));
+assert.deepEqual((await readReport(by['expiring-stock'], outlets.slice(1), get)).rows[0], ['Outlet B', '1', 'Milk', '', 'x', '2027-01-02', 4, 'No', 3, 100.5, 301.5]);
+assert.equal((await readReport(by['requisition-shortfalls'], outlets.slice(1), get)).rows[0][2], '2026-12-28', 'Dhaka date');
+await assert.rejects(readReport(by['write-offs'], outlets, async p => { if (p.endsWith('=b')) throw Error('The Store Web did not answer (500)'); return answers['write-offs']; }), /did not answer/, 'one missing outlet stops the report');
+await assert.rejects(readReport(by['negative-stock'], outlets, async () => ({ rows: [{ sku: '1', itemName: 'x' }] })), /no longer gives: onHandQuantity/);
+await assert.rejects(readReport(by['negative-stock'], outlets, async () => ({ data: [] })), /new layout/);
+await assert.rejects(readReport(by['write-offs'], outlets, async () => ({ writeOffs: [] })), /No rows/);
+assert.equal((await readReport(by['requisition-shortfalls'], outlets, async () => ({ shortfalls: [] }))).rows.length, 0, 'no shortfall is a real answer');
+console.log('ok store-web');

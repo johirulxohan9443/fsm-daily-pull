@@ -1,0 +1,113 @@
+// Store Web (the outlets' own site) → Portal Report Library, once a night after the normal pull.
+// Read-only: apart from signing in, every request to the Store Web that is not a GET is blocked.
+// This repo is public, so the log names reports only: no outlet, item, amount or login text.
+import { pathToFileURL } from 'node:url';
+
+const PORTAL = 'https://fsm-bi-portal.johirulxohan.workers.dev', STORE = 'https://fsm-store-web.up.railway.app';
+const GROUP = 'Store Web';
+const day = v => { const t = Date.parse(v || ''); return /^\d{4}-\d{2}-\d{2}$/.test(v || '') ? v : Number.isNaN(t) ? '' : new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka' }).format(t); };
+const taka = v => typeof v === 'number' ? Math.round(v) / 100 : '';
+const val = v => v ?? '';
+
+// need: fields every row must carry. When the site renames one, the report fails and its last copy stays.
+export const REPORTS = [
+  { id: 'store-web-expiring-stock', title: 'Expiring Stock', path: o => '/v1/inventory/expiring?withinDays=30&locationId=' + o, list: j => j.batches,
+    need: ['sku', 'itemName', 'expiryDate', 'onHandQty', 'daysToExpiry'],
+    headers: ['Outlet', 'SKU', 'Item', 'Vendor', 'Batch', 'Expiry Date', 'Days To Expiry', 'Expired', 'On Hand Qty', 'MRP (৳)', 'Stock At MRP (৳)'],
+    row: (o, r) => [o, r.sku, r.itemName, val(r.vendorName), val(r.batchNo), day(r.expiryDate), r.daysToExpiry, r.expired ? 'Yes' : 'No', r.onHandQty, taka(r.mrpMinor), typeof r.mrpMinor === 'number' ? taka(r.mrpMinor * r.onHandQty) : ''] },
+  { id: 'store-web-requisition-shortfalls', title: 'Requisition Shortfalls', path: o => '/v1/material-requisitions/shortfalls?originLocationId=' + o, mayBeEmpty: true,
+    list: j => j.shortfalls && j.shortfalls.flatMap(s => s.lines.map(l => ({ ...l, no: s.requisitionNo, made: s.createdAtIso, type: s.requisitionItemType, again: s.reRequestedByRequisitionNo, closed: s.closedAtIso, why: s.closeReason }))),
+    need: ['no', 'made', 'itemName', 'shortfallQty'],
+    headers: ['Outlet', 'Requisition', 'Requisition Date', 'Type', 'SKU', 'Item', 'Unit', 'Requested Qty', 'Received Qty', 'Short Qty', 'Requested Again In', 'Closed On', 'Close Reason'],
+    row: (o, r) => [o, r.no, day(r.made), val(r.type), val(r.sku ?? r.itemSku), r.itemName, val(r.orderUom), val(r.requestedQty), val(r.receivedQty), r.shortfallQty, val(r.again), day(r.closed), val(r.why)] },
+  { id: 'store-web-negative-stock', title: 'Negative Stock', path: o => '/v1/inventory/negative-balances?locationId=' + o, list: j => j.rows,
+    need: ['sku', 'itemName', 'onHandQuantity'],
+    headers: ['Outlet', 'SKU', 'Item', 'On Hand Qty', 'First Negative Sale', 'Last Change'],
+    row: (o, r) => [o, r.sku, r.itemName, r.onHandQuantity, day(r.firstNegativeSaleAtIso), day(r.updatedAtIso)] },
+  { id: 'store-web-write-offs', title: 'Write-offs', path: o => '/v1/write-offs?locationId=' + o, list: j => j.writeOffs,
+    need: ['writeOffNo', 'sku', 'name', 'quantity', 'status', 'createdAtIso'],
+    headers: ['Outlet', 'Write-off', 'Date', 'Type', 'Damage Type', 'SKU', 'Item', 'Batch', 'Qty', 'Reason', 'Status'],
+    row: (o, r) => [o, r.writeOffNo, day(r.createdAtIso), val(r.writeOffType), val(r.damageType), r.sku, r.name, val(r.batchNo), r.quantity, val(r.reason), r.status] },
+];
+
+// Every outlet or nothing: a report that misses an outlet would look complete and be wrong.
+export async function readReport(rep, outlets, get) {
+  const rows = [];
+  for (const o of outlets) {
+    const list = rep.list(await get(rep.path(encodeURIComponent(o.id))));
+    if (!Array.isArray(list)) throw Error('The Store Web answered in a new layout');
+    for (const r of list) {
+      const gone = rep.need.filter(k => r[k] === undefined);
+      if (gone.length) throw Error('The Store Web no longer gives: ' + gone.join(', '));
+      rows.push(rep.row(o.name, r));
+    }
+  }
+  if (!rows.length && !rep.mayBeEmpty) throw Error('No rows for any outlet');
+  return { id: rep.id, title: rep.title, group: GROUP, from: '', to: '', headers: rep.headers, rows, expected: rows.length };
+}
+
+async function main() {
+  const { chromium } = await import('playwright');
+  const { BO_USERNAME, BO_PASSWORD, ACTIONS_ID_TOKEN_REQUEST_URL: idUrl, ACTIONS_ID_TOKEN_REQUEST_TOKEN: idToken } = process.env;
+  if (!BO_USERNAME || !BO_PASSWORD || !idUrl) throw Error('Missing secret or GitHub sign-in token');
+  const browser = await chromium.launch();
+  let bad = 0;
+  try {
+    const portal = await browser.newContext();
+    const idt = await fetch(idUrl + '&audience=fsm-bi-portal', { headers: { authorization: 'bearer ' + idToken } }).then(r => r.json());
+    const inn = await portal.request.post(PORTAL + '/auth/bot', { headers: { authorization: 'Bearer ' + idt.value, origin: PORTAL } });
+    if (!inn.ok()) throw Error('Portal refused the robot sign-in (' + inn.status() + ')');
+    const failed = (id, why) => portal.request.put(PORTAL + '/api/bo?failed=1&id=' + id, { data: { reason: why.slice(0, 180) } }).catch(() => {});
+
+    const store = await browser.newContext({ locale: 'en-US', timezoneId: 'Asia/Dhaka', serviceWorkers: 'block' });
+    await store.route('**/*', r => {
+      const q = r.request();
+      return ['GET', 'HEAD', 'OPTIONS'].includes(q.method()) || /\/v1\/auth\/(login|refresh)$/.test(new URL(q.url()).pathname) ? r.continue() : r.abort();
+    });
+    let outlets, api, auth;
+    try {
+      const page = await store.newPage();
+      const mine = page.waitForResponse(r => /\/v1\/auth\/my-outlets$/.test(new URL(r.url()).pathname) && r.request().method() === 'GET' && r.ok(), { timeout: 150000 });
+      mine.catch(() => {});
+      await page.goto(STORE + '/dashboard', { waitUntil: 'domcontentloaded' });
+      const password = page.locator('input[type=password]:visible').first();
+      await password.waitFor({ timeout: 60000 });
+      await page.locator('input:visible:not([type=password]):not([type=checkbox]):not([type=radio]):not([type=submit])').first().fill(BO_USERNAME);
+      await password.fill(BO_PASSWORD);
+      await password.press('Enter');
+      const r = await mine;
+      outlets = (await r.json()).outlets;
+      api = r.url().replace(/\/v1\/auth\/my-outlets.*$/, '');
+      auth = (await r.request().allHeaders()).authorization;
+      if (!Array.isArray(outlets) || !outlets.length || !outlets.every(o => o.id && o.name)) throw Error('no outlets');
+    } catch {
+      for (const rep of REPORTS) await failed(rep.id, 'Store Web sign-in did not finish');
+      throw Error('Store Web sign-in did not finish');
+    }
+    const get = async path => {
+      for (let n = 1; ; n++) {
+        const r = await store.request.get(api + path, { headers: auth ? { authorization: auth } : {}, timeout: 60000 }).catch(() => null);
+        if (r?.ok()) return r.json();
+        if (n === 3) throw Error('The Store Web did not answer (' + (r ? r.status() : 'no connection') + ')');
+        await new Promise(done => setTimeout(done, 4000 * n));
+      }
+    };
+    for (const rep of REPORTS) {
+      try {
+        const saved = await portal.request.put(PORTAL + '/api/bo?id=' + rep.id, { data: await readReport(rep, outlets, get), timeout: 120000 });
+        if (!saved.ok()) throw Error('The Portal did not save it (' + saved.status() + ')');
+        console.log('Saved: ' + rep.title);
+      } catch (e) {
+        bad++;
+        const why = /^(The |No rows)/.test(e.message) ? e.message : 'Could not be read';
+        await failed(rep.id, why);
+        console.log('::warning::' + rep.title + ': ' + why + '. The last saved copy stays.');
+      }
+    }
+  } finally { await browser.close(); }
+  if (bad) process.exitCode = 1;
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main().catch(e => {
+  console.log('::error::' + (/^(Store Web sign-in|Portal refused|Missing secret)/.test(e.message) ? e.message : 'Store Web pull stopped'));
+  process.exitCode = 1;
+});

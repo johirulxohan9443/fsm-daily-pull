@@ -1,6 +1,6 @@
 name: Daily pull
 # Library runs get their own title, so the checks below can tell them from the morning pull.
-run-name: ${{ inputs.library == 'yes' && 'Report Library' || 'Daily pull' }}
+run-name: ${{ inputs.store_only == 'yes' && 'Store Web' || inputs.library == 'yes' && 'Report Library' || 'Daily pull' }}
 
 # Once a day, just after midnight Dhaka time (00:15 = 18:15 UTC), so the day that just closed comes in whole.
 # GitHub drops or delays many runs set exactly on the hour, so this avoids :00. It can still start late.
@@ -46,6 +46,10 @@ on:
         description: 'With library: only these report ids (comma separated)'
         required: false
         default: ''
+      store_only:
+        description: 'Type yes to read only the Store Web reports (expiring, shortfalls, negative stock, write-offs)'
+        required: false
+        default: ''
 
 permissions:
   contents: write # only for the monthly keep-alive commit below
@@ -71,6 +75,7 @@ jobs:
           npm install --no-save --no-package-lock --ignore-scripts playwright@1.58.2
           npx playwright install --with-deps chromium
       - name: Pull Back Office and publish to the Portal
+        if: inputs.store_only != 'yes'
         env:
           BO_USERNAME: ${{ secrets.BO_USERNAME }}
           BO_PASSWORD: ${{ secrets.BO_PASSWORD }}
@@ -88,7 +93,7 @@ jobs:
           # GitHub sometimes starts the schedule many hours late; skip it if today's pull already succeeded.
           if [ "${{ github.event_name }}" = schedule ]; then
             since=$(date -u -d "$(TZ=Asia/Dhaka date +%F) 00:00 +0600" +%Y-%m-%dT%H:%M:%SZ)
-            done_today=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/daily-pull.yml/runs?status=success&created=>=$since" -q '[.workflow_runs[] | select(.display_title != "Report Library")] | length')
+            done_today=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/daily-pull.yml/runs?status=success&created=>=$since" -q '[.workflow_runs[] | select(.display_title != "Report Library" and .display_title != "Store Web")] | length')
             if [ "$done_today" != 0 ]; then echo "Today's pull already succeeded: skipping this late scheduled run."; exit 0; fi
           fi
           # Another publish in the 15 minutes this pull takes makes the Portal refuse it: run once more.
@@ -115,9 +120,18 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add .keepalive && git commit -m "Keep the daily schedule active" && git push
+      # The outlets' own site, read-only. A failure keeps the last saved copies and never fails the night's pull.
+      - name: Read the Store Web reports
+        if: always() && (inputs.store_only == 'yes' || (inputs.from == '' && inputs.library != 'yes' && inputs.stock_history != 'yes' && inputs.audit == '' && inputs.probe == '' && inputs.only_new_items == '' && inputs.test_read == ''))
+        continue-on-error: ${{ inputs.store_only != 'yes' }}
+        timeout-minutes: 20
+        env:
+          BO_USERNAME: ${{ secrets.BO_USERNAME }}
+          BO_PASSWORD: ${{ secrets.BO_PASSWORD }}
+        run: node store-web.mjs
       # After the night's normal pull, start (queue) the Report Library pull once a night. The 30-minute loop is off (26 Dec 2026).
       - name: Start the night's Report Library pull
-        if: always() && inputs.from == '' && inputs.library != 'yes' && inputs.stock_history != 'yes' && inputs.audit == '' && inputs.probe == '' && inputs.only_new_items == '' && inputs.test_read == ''
+        if: always() && inputs.store_only != 'yes' && inputs.from == '' && inputs.library != 'yes' && inputs.stock_history != 'yes' && inputs.audit == '' && inputs.probe == '' && inputs.only_new_items == '' && inputs.test_read == ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
