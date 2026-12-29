@@ -15,7 +15,7 @@ export const REPORTS = [
     need: ['sku', 'itemName', 'expiryDate', 'onHandQty', 'daysToExpiry'],
     headers: ['Outlet', 'SKU', 'Item', 'Vendor', 'Batch', 'Expiry Date', 'Days To Expiry', 'Expired', 'On Hand Qty', 'MRP (৳)', 'Stock At MRP (৳)'],
     row: (o, r) => [o, r.sku, r.itemName, val(r.vendorName), val(r.batchNo), day(r.expiryDate), r.daysToExpiry, r.expired ? 'Yes' : 'No', r.onHandQty, taka(r.mrpMinor), typeof r.mrpMinor === 'number' ? taka(r.mrpMinor * r.onHandQty) : ''] },
-  { id: 'store-web-requisition-shortfalls', title: 'Requisition Shortfalls', path: o => '/v1/material-requisitions/shortfalls?originLocationId=' + o, mayBeEmpty: true,
+  { id: 'store-web-requisition-shortfalls', title: 'Requisition Shortfalls', path: o => '/v1/material-requisitions/shortfalls?originLocationId=' + o, mayBeEmpty: true, noAccess: true,
     list: j => j.shortfalls && j.shortfalls.flatMap(s => s.lines.map(l => ({ ...l, no: s.requisitionNo, made: s.createdAtIso, type: s.requisitionItemType, again: s.reRequestedByRequisitionNo, closed: s.closedAtIso, why: s.closeReason }))),
     need: ['no', 'made', 'itemName', 'shortfallQty'],
     headers: ['Outlet', 'Requisition', 'Requisition Date', 'Type', 'SKU', 'Item', 'Unit', 'Requested Qty', 'Received Qty', 'Short Qty', 'Requested Again In', 'Closed On', 'Close Reason'],
@@ -31,10 +31,19 @@ export const REPORTS = [
 ];
 
 // Every outlet or nothing: a report that misses an outlet would look complete and be wrong.
+// Shortfalls only (noAccess): an outlet the Store Web refuses for this login (403) gets a row that says so.
 export async function readReport(rep, outlets, get) {
   const rows = [];
+  let refused = 0;
   for (const o of outlets) {
-    const list = rep.list(await get(rep.path(encodeURIComponent(o.id))));
+    let answer;
+    try { answer = await get(rep.path(encodeURIComponent(o.id))); }
+    catch (e) {
+      if (!rep.noAccess || !/\(403\)/.test(e.message) || ++refused === outlets.length) throw e;
+      rows.push(rep.headers.map((h, i) => i === 0 ? o.name : i === 1 ? 'No access for this login' : ''));
+      continue;
+    }
+    const list = rep.list(answer);
     if (!Array.isArray(list)) throw Error('The Store Web answered in a new layout');
     for (const r of list) {
       const gone = rep.need.filter(k => r[k] === undefined);
