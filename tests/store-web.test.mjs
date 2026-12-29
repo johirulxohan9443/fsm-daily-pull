@@ -5,6 +5,8 @@ const answers = {
   expiring: { batches: [{ sku: '1', itemName: 'Milk', expiryDate: '2027-01-02', onHandQty: 3, daysToExpiry: 4, expired: false, mrpMinor: 10050, tpMinor: 9000, vendorName: null, batchNo: 'x' }] },
   shortfalls: { shortfalls: [{ requisitionNo: 'R1', createdAtIso: '2026-12-27T20:00:00Z', closedAtIso: null, lines: [{ itemId: 'i', itemName: 'Rice', shortfallQty: 2 }, { itemId: 'j', itemName: 'Oil', shortfallQty: 1 }] }] },
   'negative-balances': { rows: [{ sku: '2', itemName: 'Egg', onHandQuantity: -4, updatedAtIso: '2026-12-28T01:00:00Z' }] },
+  'material-requisitions': { requisitions: [{ requisitionNo: 'Q1', requisitionType: null, destinationKind: 'dc', status: 'approved', fulfilmentStatus: 'x', vendorName: null, neededByDate: '2026-12-30', createdAtIso: '2026-12-27T20:00:00Z', createdByUserName: 'Someone', lines: [{ itemNameSnapshot: 'Rice', tpMinor: 500 }, { itemNameSnapshot: 'Rice' }, {}] }] },
+  'goods-receipts': { goodsReceipts: [{ goodsReceiptNo: 'G1', receiptMode: 'dsd', status: 'posted', vendorName: 'V', purchaseOrderNo: 'P1', transferNo: null, challanNo: 'C', billNo: null, billStatus: null, receivedByName: 'Someone', postedAtIso: null, createdAtIso: '2026-12-28T01:00:00Z', lines: [{ itemNameSnapshot: 'Oil', unitCostMinor: 500 }] }] },
   'write-offs': { writeOffs: [{ writeOffNo: 'W1', sku: '3', name: 'Bread', quantity: 1, valueMinor: 700, status: 'posted', createdAtIso: '2026-12-28T01:00:00Z' }] },
 };
 const asked = [], get = async p => { asked.push(p); return answers[Object.keys(answers).find(k => p.includes('/' + k + '?'))]; };
@@ -22,6 +24,8 @@ await assert.rejects(readReport(by['negative-stock'], outlets, async () => ({ ro
 await assert.rejects(readReport(by['negative-stock'], outlets, async () => ({ data: [] })), /new layout/);
 await assert.rejects(readReport(by['write-offs'], outlets, async () => ({ writeOffs: [] })), /No rows/);
 assert.equal((await readReport(by['requisition-shortfalls'], outlets, async () => ({ shortfalls: [] }))).rows.length, 0, 'no shortfall is a real answer');
+assert.deepEqual((await readReport(by.requisitions, outlets.slice(1), get)).rows, [['Outlet B', 'Q1', '2026-12-28', 'mr', '', '2026-12-30', 'approved', 'x', 3, 'Rice']]);
+assert.deepEqual((await readReport(by.receiving, outlets.slice(1), get)).rows, [['Outlet B', 'G1', '2026-12-28', 'dsd', 'V', 'P1', '', 'C', 'posted', '', '', 1, 'Oil']], 'no cost and no staff name');
 const no = Error('The Store Web did not answer (403)'), half = answer => async p => { if (p.endsWith('=b')) throw no; return answer; };
 const part = await readReport(by['requisition-shortfalls'], outlets, half(answers.shortfalls));
 assert.deepEqual(part.rows.map(r => r.slice(0, 2)), [['Outlet A', 'R1'], ['Outlet A', 'R1'], ['Outlet B', 'No access for this login']], 'a refused outlet is named');
