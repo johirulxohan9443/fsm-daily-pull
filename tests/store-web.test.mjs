@@ -22,4 +22,10 @@ await assert.rejects(readReport(by['negative-stock'], outlets, async () => ({ ro
 await assert.rejects(readReport(by['negative-stock'], outlets, async () => ({ data: [] })), /new layout/);
 await assert.rejects(readReport(by['write-offs'], outlets, async () => ({ writeOffs: [] })), /No rows/);
 assert.equal((await readReport(by['requisition-shortfalls'], outlets, async () => ({ shortfalls: [] }))).rows.length, 0, 'no shortfall is a real answer');
+const no = Error('The Store Web did not answer (403)'), half = answer => async p => { if (p.endsWith('=b')) throw no; return answer; };
+const part = await readReport(by['requisition-shortfalls'], outlets, half(answers.shortfalls));
+assert.deepEqual(part.rows.map(r => r.slice(0, 2)), [['Outlet A', 'R1'], ['Outlet A', 'R1'], ['Outlet B', 'No access for this login']], 'a refused outlet is named');
+assert.ok(part.rows.every(r => r.length === part.headers.length));
+await assert.rejects(readReport(by['requisition-shortfalls'], outlets, async () => { throw no; }), /403/, 'refused everywhere is a failure');
+await assert.rejects(readReport(by['write-offs'], outlets, half(answers['write-offs'])), /403/, 'other reports still need every outlet');
 console.log('ok store-web');
