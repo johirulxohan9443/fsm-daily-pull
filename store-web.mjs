@@ -1,5 +1,5 @@
 // Store Web (the outlets' own site) → Portal Report Library, once a night after the normal pull.
-// Read-only: apart from signing in, every request to the Store Web that is not a GET is blocked.
+// Read-only: the only requests to the Store Web that are not a GET are signing in and choosing the outlet to look at.
 // This repo is public, so the log names reports only: no outlet, item, amount or login text.
 import { pathToFileURL } from 'node:url';
 
@@ -51,10 +51,25 @@ export const REPORTS = [
     row: (o, r) => [o, r.sku, r.itemName, area(r), val(r.vendorName), val(r.batchNo), day(r.expiryDate), r.onHandQty, taka(r.mrpMinor), day(r.receivedDate), val(r.grnNo)] },
 ];
 
+// The Store Web answers for the outlet the session is in, whatever outlet the address names. So: go into each outlet, read all its
+// reports there, and hand them out by address. A refusal or failure is kept and thrown when a report asks for that outlet.
+export async function readOutlets(reports, outlets, enter, get) {
+  const kept = new Map();
+  for (const o of outlets) {
+    let shut = null;
+    try { await enter(o); } catch (e) { shut = e; }
+    for (const rep of reports) {
+      const path = rep.path(encodeURIComponent(o.id));
+      try { if (shut) throw shut; kept.set(path, { answer: await get(path) }); } catch (error) { kept.set(path, { error }); }
+    }
+  }
+  return async path => { const k = kept.get(path); if (k.error) throw k.error; return k.answer; };
+}
+
 // Every outlet or nothing: a report that misses an outlet would look complete and be wrong.
 // Shortfalls, requisitions, receiving, inventory and batches (noAccess): an outlet the Store Web refuses for this login (403) gets a row that says so.
 export async function readReport(rep, outlets, get) {
-  const rows = [];
+  const rows = [], lists = [];
   let refused = 0;
   for (const o of outlets) {
     let answer;
@@ -66,12 +81,15 @@ export async function readReport(rep, outlets, get) {
     }
     const list = rep.list(answer);
     if (!Array.isArray(list)) throw Error('The Store Web answered in a new layout');
+    if (list.length) lists.push(JSON.stringify(list));
     for (const r of list) {
       const gone = rep.need.filter(k => r[k] === undefined);
       if (gone.length) throw Error('The Store Web no longer gives: ' + gone.join(', '));
       if (!rep.keep || rep.keep(r)) rows.push(rep.row(o.name, r));
     }
   }
+  // Three or more outlets never have the very same documents or stock: then the site answered for one outlet every time.
+  if (lists.length > 2 && new Set(lists).size === 1) throw Error('The Store Web gave every outlet the same list');
   if (!rows.length && !rep.mayBeEmpty) throw Error('No rows for any outlet');
   return { id: rep.id, title: rep.title, group: GROUP, from: '', to: '', headers: rep.headers, rows, expected: rows.length };
 }
@@ -94,11 +112,13 @@ async function main() {
       const q = r.request();
       return ['GET', 'HEAD', 'OPTIONS'].includes(q.method()) || /\/v1\/auth\/(login|refresh)$/.test(new URL(q.url()).pathname) ? r.continue() : r.abort();
     });
-    let outlets, api, auth;
+    let outlets, api, auth, refresh, home;
     try {
       const page = await store.newPage();
       const mine = page.waitForResponse(r => /\/v1\/auth\/my-outlets$/.test(new URL(r.url()).pathname) && r.request().method() === 'GET' && r.ok(), { timeout: 150000 });
       mine.catch(() => {});
+      const login = page.waitForResponse(r => /\/v1\/auth\/login$/.test(new URL(r.url()).pathname) && r.request().method() === 'POST' && r.ok(), { timeout: 150000 }).then(r => r.json());
+      login.catch(() => {});
       await page.goto(STORE + '/dashboard', { waitUntil: 'domcontentloaded' });
       const password = page.locator('input[type=password]:visible').first();
       await password.waitFor({ timeout: 60000 });
@@ -109,6 +129,9 @@ async function main() {
       outlets = (await r.json()).outlets;
       api = r.url().replace(/\/v1\/auth\/my-outlets.*$/, '');
       auth = (await r.request().allHeaders()).authorization;
+      ({ refreshToken: refresh, session: { storeId: home } = {} } = await login);
+      await page.close(); // from here on only this script uses the session
+      if (!refresh) throw Error('no session');
       if (!Array.isArray(outlets) || !outlets.length || !outlets.every(o => o.id && o.name)) throw Error('no outlets');
     } catch {
       for (const rep of REPORTS) await failed(rep.id, 'Store Web sign-in did not finish');
@@ -118,13 +141,23 @@ async function main() {
       for (let n = 1; ; n++) {
         const r = await store.request.get(api + path, { headers: auth ? { authorization: auth } : {}, timeout: 60000 }).catch(() => null);
         if (r?.ok()) return r.json();
-        if (n === 3) throw Error('The Store Web did not answer (' + (r ? r.status() : 'no connection') + ')');
+        if (n === 3 || r?.status() === 403) throw Error('The Store Web did not answer (' + (r ? r.status() : 'no connection') + ')');
         await new Promise(done => setTimeout(done, 4000 * n));
       }
     };
+    const enter = async o => {
+      const r = await store.request.post(api + '/v1/auth/switch-outlet', { headers: auth ? { authorization: auth } : {}, data: { refreshToken: refresh, storeId: o.id }, timeout: 60000 }).catch(() => null);
+      if (!r?.ok()) throw Error('The Store Web did not open an outlet (' + (r ? r.status() : 'no connection') + ')');
+      const j = await r.json();
+      if (!j.accessToken || !j.refreshToken) throw Error('The Store Web answered in a new layout');
+      auth = 'Bearer ' + j.accessToken; refresh = j.refreshToken;
+      if (j.session?.storeId !== o.id) throw Error('The Store Web opened another outlet');
+    };
+    const read = await readOutlets(REPORTS, outlets, enter, get);
+    if (home) await enter({ id: home }).catch(() => {}); // leave the login in the outlet it was in
     for (const rep of REPORTS) {
       try {
-        const saved = await portal.request.put(PORTAL + '/api/bo?id=' + rep.id, { data: await readReport(rep, outlets, get), timeout: 120000 });
+        const saved = await portal.request.put(PORTAL + '/api/bo?id=' + rep.id, { data: await readReport(rep, outlets, read), timeout: 120000 });
         if (!saved.ok()) throw Error('The Portal did not save it (' + saved.status() + ')');
         console.log('Saved: ' + rep.title);
       } catch (e) {

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { REPORTS, readReport } from '../store-web.mjs';
+import { REPORTS, readOutlets, readReport } from '../store-web.mjs';
 const outlets = [{ id: 'a 1', name: 'Outlet A' }, { id: 'b', name: 'Outlet B' }], by = Object.fromEntries(REPORTS.map(r => [r.id.replace('store-web-', ''), r]));
 const answers = {
   expiring: { batches: [{ sku: '1', itemName: 'Milk', expiryDate: '2027-01-02', onHandQty: 3, daysToExpiry: 4, expired: false, mrpMinor: 10050, tpMinor: 9000, vendorName: null, batchNo: 'x' }] },
@@ -36,4 +36,17 @@ assert.deepEqual(part.rows.map(r => r.slice(0, 2)), [['Outlet A', 'R1'], ['Outle
 assert.ok(part.rows.every(r => r.length === part.headers.length));
 await assert.rejects(readReport(by['requisition-shortfalls'], outlets, async () => { throw no; }), /403/, 'refused everywhere is a failure');
 await assert.rejects(readReport(by['write-offs'], outlets, half(answers['write-offs'])), /403/, 'other reports still need every outlet');
+// A site that answers for the outlet the session is in, whatever the address says.
+{
+  const three = ['a', 'b', 'c'].map(id => ({ id, name: 'Outlet ' + id })), rep = by['write-offs'];
+  let inside = 'c'; const steps = [];
+  const site = async () => { steps.push(inside); return { writeOffs: [{ ...answers['write-offs'].writeOffs[0], writeOffNo: 'W-' + inside }] }; };
+  await assert.rejects(readReport(rep, three, site), /same list/, 'one outlet read three times is never saved');
+  steps.length = 0;
+  const read = await readOutlets([rep, by.inventory], three, async o => { inside = o.id; }, site);
+  assert.deepEqual((await readReport(rep, three, read)).rows.map(r => r.slice(0, 2)), [['Outlet a', 'W-a'], ['Outlet b', 'W-b'], ['Outlet c', 'W-c']], 'every outlet has its own list');
+  assert.deepEqual(steps, ['a', 'a', 'b', 'b', 'c', 'c'], 'all reports of an outlet are read while in it');
+  const partly = await readOutlets([rep], three, async o => { if (o.id === 'b') throw Error('The Store Web did not open an outlet (403)'); inside = o.id; }, site);
+  await assert.rejects(readReport(rep, three, partly), /did not open an outlet/, 'an outlet that does not open is never filled with another one');
+}
 console.log('ok store-web');
