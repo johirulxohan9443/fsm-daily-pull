@@ -8,6 +8,7 @@ const GROUP = 'Store Web';
 const day = v => { const t = Date.parse(v || ''); return /^\d{4}-\d{2}-\d{2}$/.test(v || '') ? v : Number.isNaN(t) ? '' : new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka' }).format(t); };
 const taka = v => typeof v === 'number' ? Math.round(v) / 100 : '';
 const val = v => v ?? '';
+const names = lines => [...new Set(lines.map(l => l.itemNameSnapshot ?? l.itemName ?? '').filter(Boolean))].slice(0, 30).join(', ').slice(0, 900);
 
 // need: fields every row must carry. When the site renames one, the report fails and its last copy stays.
 export const REPORTS = [
@@ -28,10 +29,19 @@ export const REPORTS = [
     need: ['writeOffNo', 'sku', 'name', 'quantity', 'status', 'createdAtIso'],
     headers: ['Outlet', 'Write-off', 'Date', 'Type', 'Damage Type', 'SKU', 'Item', 'Batch', 'Qty', 'Reason', 'Status'],
     row: (o, r) => [o, r.writeOffNo, day(r.createdAtIso), val(r.writeOffType), val(r.damageType), r.sku, r.name, val(r.batchNo), r.quantity, val(r.reason), r.status] },
+  // One row per document. Quantities are not added up (kg and pieces mix), and no cost or staff name is sent.
+  { id: 'store-web-requisitions', title: 'Requisitions', path: o => '/v1/material-requisitions?originLocationId=' + o, list: j => j.requisitions, mayBeEmpty: true, noAccess: true,
+    need: ['requisitionNo', 'status', 'createdAtIso', 'lines'],
+    headers: ['Outlet', 'Requisition', 'Date', 'Type', 'Vendor', 'Needed By', 'Status', 'Fulfilment', 'Items', 'Item Names'],
+    row: (o, r) => [o, r.requisitionNo, day(r.createdAtIso), val(r.requisitionType ?? (r.destinationKind === 'dc' ? 'mr' : 'pr')), val(r.vendorName), day(r.neededByDate), r.status, val(r.fulfilmentStatus), r.lines.length, names(r.lines)] },
+  { id: 'store-web-receiving', title: 'Receiving', path: o => '/v1/goods-receipts?locationId=' + o, list: j => j.goodsReceipts, mayBeEmpty: true, noAccess: true,
+    need: ['goodsReceiptNo', 'status', 'createdAtIso', 'lines'],
+    headers: ['Outlet', 'GRN', 'Received On', 'Mode', 'Vendor', 'PO', 'Transfer', 'Challan', 'Status', 'Bill No', 'Bill Status', 'Items', 'Item Names'],
+    row: (o, r) => [o, r.goodsReceiptNo, day(r.postedAtIso ?? r.createdAtIso), val(r.receiptMode), val(r.vendorName), val(r.purchaseOrderNo), val(r.transferNo), val(r.challanNo), r.status, val(r.billNo), val(r.billStatus), r.lines.length, names(r.lines)] },
 ];
 
 // Every outlet or nothing: a report that misses an outlet would look complete and be wrong.
-// Shortfalls only (noAccess): an outlet the Store Web refuses for this login (403) gets a row that says so.
+// Shortfalls, requisitions and receiving (noAccess): an outlet the Store Web refuses for this login (403) gets a row that says so.
 export async function readReport(rep, outlets, get) {
   const rows = [];
   let refused = 0;
