@@ -8,6 +8,7 @@ const GROUP = 'Store Web';
 const day = v => { const t = Date.parse(v || ''); return /^\d{4}-\d{2}-\d{2}$/.test(v || '') ? v : Number.isNaN(t) ? '' : new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka' }).format(t); };
 const taka = v => typeof v === 'number' ? Math.round(v) / 100 : '';
 const val = v => v ?? '';
+const area = r => /::b/.test(r.locationId || '') ? 'Backstore' : 'Shelf';
 const names = lines => [...new Set(lines.map(l => l.itemNameSnapshot ?? l.itemName ?? '').filter(Boolean))].slice(0, 30).join(', ').slice(0, 900);
 
 // need: fields every row must carry. When the site renames one, the report fails and its last copy stays.
@@ -38,10 +39,20 @@ export const REPORTS = [
     need: ['goodsReceiptNo', 'status', 'createdAtIso', 'lines'],
     headers: ['Outlet', 'GRN', 'Received On', 'Mode', 'Vendor', 'PO', 'Transfer', 'Challan', 'Status', 'Bill No', 'Bill Status', 'Items', 'Item Names'],
     row: (o, r) => [o, r.goodsReceiptNo, day(r.postedAtIso ?? r.createdAtIso), val(r.receiptMode), val(r.vendorName), val(r.purchaseOrderNo), val(r.transferNo), val(r.challanNo), r.status, val(r.billNo), val(r.billStatus), r.lines.length, names(r.lines)] },
+  // The stock at the time of the read. keep: lines that are zero everywhere are left out, or the file is several times larger.
+  { id: 'store-web-inventory', title: 'Inventory', path: o => '/v1/inventory/on-hand?locationId=' + o, list: j => j.rows, noAccess: true,
+    need: ['sku', 'itemName', 'onHandQuantity', 'sellableQuantity', 'expiredQuantity'], keep: r => [r.onHandQuantity, r.sellableQuantity, r.expiredQuantity].some(Number),
+    headers: ['Outlet', 'SKU', 'Item', 'Area', 'For Sale', 'On Hand Qty', 'Sellable Qty', 'Expired Qty', 'Last GRN'],
+    row: (o, r) => [o, r.sku, r.itemName, area(r), r.tradingFlag === false ? 'No' : 'Yes', r.onHandQuantity, r.sellableQuantity, r.expiredQuantity, day(r.lastGrnDate)] },
+  // A batch without an expiry date may come without that field, so it is not required.
+  { id: 'store-web-batches', title: 'Batches', path: o => '/v1/inventory/batches?includeBackstore=1&locationId=' + o, list: j => j.batches, noAccess: true,
+    need: ['sku', 'itemName', 'onHandQty'], keep: r => Number(r.onHandQty) !== 0,
+    headers: ['Outlet', 'SKU', 'Item', 'Area', 'Vendor', 'Batch', 'Expiry Date', 'On Hand Qty', 'MRP (৳)', 'Received On', 'GRN'],
+    row: (o, r) => [o, r.sku, r.itemName, area(r), val(r.vendorName), val(r.batchNo), day(r.expiryDate), r.onHandQty, taka(r.mrpMinor), day(r.receivedDate), val(r.grnNo)] },
 ];
 
 // Every outlet or nothing: a report that misses an outlet would look complete and be wrong.
-// Shortfalls, requisitions and receiving (noAccess): an outlet the Store Web refuses for this login (403) gets a row that says so.
+// Shortfalls, requisitions, receiving, inventory and batches (noAccess): an outlet the Store Web refuses for this login (403) gets a row that says so.
 export async function readReport(rep, outlets, get) {
   const rows = [];
   let refused = 0;
@@ -58,7 +69,7 @@ export async function readReport(rep, outlets, get) {
     for (const r of list) {
       const gone = rep.need.filter(k => r[k] === undefined);
       if (gone.length) throw Error('The Store Web no longer gives: ' + gone.join(', '));
-      rows.push(rep.row(o.name, r));
+      if (!rep.keep || rep.keep(r)) rows.push(rep.row(o.name, r));
     }
   }
   if (!rows.length && !rep.mayBeEmpty) throw Error('No rows for any outlet');
