@@ -44,8 +44,9 @@ export const REPORTS = [
     need: ['sku', 'itemName', 'onHandQuantity', 'sellableQuantity', 'expiredQuantity'], keep: r => [r.onHandQuantity, r.sellableQuantity, r.expiredQuantity].some(Number),
     headers: ['Outlet', 'SKU', 'Item', 'Area', 'For Sale', 'On Hand Qty', 'Sellable Qty', 'Expired Qty', 'Last GRN'],
     row: (o, r) => [o, r.sku, r.itemName, area(r), r.tradingFlag === false ? 'No' : 'Yes', r.onHandQuantity, r.sellableQuantity, r.expiredQuantity, day(r.lastGrnDate)] },
+  // A batch without an expiry date may come without that field, so it is not required.
   { id: 'store-web-batches', title: 'Batches', path: o => '/v1/inventory/batches?includeBackstore=1&locationId=' + o, list: j => j.batches, noAccess: true,
-    need: ['sku', 'itemName', 'batchNo', 'expiryDate', 'onHandQty'], keep: r => Number(r.onHandQty) !== 0,
+    need: ['sku', 'itemName', 'onHandQty'], keep: r => Number(r.onHandQty) !== 0,
     headers: ['Outlet', 'SKU', 'Item', 'Area', 'Vendor', 'Batch', 'Expiry Date', 'On Hand Qty', 'MRP (৳)', 'Received On', 'GRN'],
     row: (o, r) => [o, r.sku, r.itemName, area(r), val(r.vendorName), val(r.batchNo), day(r.expiryDate), r.onHandQty, taka(r.mrpMinor), day(r.receivedDate), val(r.grnNo)] },
 ];
