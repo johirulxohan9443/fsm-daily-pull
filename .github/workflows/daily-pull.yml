@@ -47,7 +47,7 @@ on:
         required: false
         default: ''
       store_only:
-        description: 'Type yes to read only the Store Web reports (expiring, shortfalls, negative stock, write-offs, requisitions, receiving)'
+        description: 'Type yes to read only the Store Web reports (expiring, shortfalls, negative stock, write-offs, requisitions, receiving, inventory, batches)'
         required: false
         default: ''
 
