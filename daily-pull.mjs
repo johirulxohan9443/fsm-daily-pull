@@ -52,6 +52,10 @@ try {
   // keeps each past day's opening and closing stock (it files an earlier day as history, never as live stock).
   const STOCK_HISTORY = process.env.STOCK_HISTORY === 'yes';
   if (STOCK_HISTORY && !(process.env.PULL_FROM || '').trim()) fail('Stock history needs a start date (and an end date).');
+  // DATED_SCOPE with start / end: the Portal's own dated pull of one dataset, for days or months the nightly pull no longer re-reads.
+  const DATED_SCOPE = (process.env.DATED_SCOPE || '').trim();
+  if (DATED_SCOPE && !['items', 'categories', 'proc-sales'].includes(DATED_SCOPE)) fail('Scope must be items, categories or proc-sales.');
+  if (DATED_SCOPE && !(process.env.PULL_FROM || '').trim()) fail('A scope needs a start date (and an end date).');
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka' }).format(new Date());
   const FILL = process.env.TEST_READ === 'publish', TEST_READ = FILL || process.env.TEST_READ === 'yes'; // see test-read.mjs; a Library run checks its own dates
   const FROM = TEST_READ || process.env.LIBRARY === 'yes' ? '' : TODAY_SALES ? today : (process.env.PULL_FROM || '').trim(), TO = TODAY_SALES ? today : (process.env.PULL_TO || FROM).trim();
@@ -63,6 +67,11 @@ try {
     const fn = app.match(/const BM_SCOPES=\[[\s\S]*?\];\n/)?.[0], sb = app.match(/function scopedBookmark\(scope\)\{[\s\S]*?\n\}\n/)?.[0];
     if (!fn || !sb) fail('Could not find the Morning Pull code in the Portal.');
     code = new Function('BM_SRC', fn + sb + 'return scopedBookmark(' + JSON.stringify(STOCK_HISTORY ? 'stock' : 'morning') + ');')(src);
+    if (DATED_SCOPE) {
+      const db = app.match(/const DATED=\[[^\]]*\];\nfunction datedBookmark\(scope\)\{[\s\S]*?\n\}\n/)?.[0];
+      if (!db) fail('Could not find the dated pull code in the Portal.');
+      code = new Function('BM_SRC', fn + sb + db + 'return datedBookmark(' + JSON.stringify(DATED_SCOPE) + ');')(src);
+    }
     if (STOCK_HISTORY && code.split('const to=today; const scope=').length !== 2) fail('Stock pull code changed: date anchor not found.');
     if (TODAY_SALES) {
       const all = "['sales','hourly','payments'].includes(k)";
@@ -71,7 +80,7 @@ try {
     }
     range = { from: FROM, to: TO };
     if (STOCK_HISTORY && TO >= today) fail('Stock history end must be before today; today\'s stock comes with the normal daily pull.');
-    log(STOCK_HISTORY ? 'Stock history: ' + FROM + ' to ' + TO + ' (' + days + ' days, stock report only).' : TODAY_SALES ? 'Today\'s outlet sales only: ' + FROM : 'Date range pull: ' + FROM + ' to ' + TO + ' (' + days + ' days, sales + hourly + payments).');
+    log(STOCK_HISTORY ? 'Stock history: ' + FROM + ' to ' + TO + ' (' + days + ' days, stock report only).' : DATED_SCOPE ? 'Dated pull: ' + DATED_SCOPE + ', ' + FROM + ' to ' + TO + '.' : TODAY_SALES ? 'Today\'s outlet sales only: ' + FROM : 'Date range pull: ' + FROM + ' to ' + TO + ' (' + days + ' days, sales + hourly + payments).');
   }
   const bookmark = code.replace(anchor, anchor + 'bmv:' + JSON.stringify(x.toString(36)) + ',');
   await context.addInitScript(([origin, range]) => {
