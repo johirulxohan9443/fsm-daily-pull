@@ -18,8 +18,10 @@ const publicText = t => String(t || '').split(/ for | · |: (?=[A-Z][a-z]+,)/)[0
 
 // Declared before the main block runs (top-level await reaches the library helpers first).
 let libCode = null, libStatus = '', signedAt = 0;
-// Rest before each report, so the night's work is spread out and light on the Back Office (finished well before 9 AM Dhaka).
-const REST = 90000, PULL_REST = 60000; // Report Library; Super Pull (the Portal session lasts one hour, so not longer)
+// The night's work runs in groups, so the Back Office gets real breaks: the Super Pull is the first group, then the Report
+// Library 20 reports at a time with 20 minutes between groups. Inside a group: 15 seconds between reports.
+const GROUP = 20, BREAK = 20 * 60e3, REST = 15000;
+let libRead = 0;
 const browser = await chromium.launch();
 let context;
 try {
@@ -84,9 +86,7 @@ try {
     if (STOCK_HISTORY && TO >= today) fail('Stock history end must be before today; today\'s stock comes with the normal daily pull.');
     log(STOCK_HISTORY ? 'Stock history: ' + FROM + ' to ' + TO + ' (' + days + ' days, stock report only).' : DATED_SCOPE ? 'Dated pull: ' + DATED_SCOPE + ', ' + FROM + ' to ' + TO + '.' : TODAY_SALES ? 'Today\'s outlet sales only: ' + FROM : 'Date range pull: ' + FROM + ' to ' + TO + ' (' + days + ' days, sales + hourly + payments).');
   }
-  // The Portal's pull code rests 15 seconds between reports, for a person who is waiting; the robot has the whole night.
-  if (!code.includes('await sleep(15000)')) log('⚠ The pull code has no rest between reports.');
-  const bookmark = code.replace('await sleep(15000)', 'await sleep(' + PULL_REST + ')').replace('Resting 15 seconds', 'Resting ' + PULL_REST / 1000 + ' seconds').replace(anchor, anchor + 'bmv:' + JSON.stringify(x.toString(36)) + ',');
+  const bookmark = code.replace(anchor, anchor + 'bmv:' + JSON.stringify(x.toString(36)) + ',');
   await context.addInitScript(([origin, range]) => {
     if (location.origin !== origin) return;
     localStorage.setItem('fsm-autopub', '1');
@@ -250,13 +250,23 @@ function watchLibrary(page) {
   });
 }
 
+// Leaves the Back Office for the break, then opens it again (and signs in if it asks).
+async function groupBreak(page) {
+  log('Break of ' + BREAK / 60e3 + ' minutes before the next group.');
+  await page.goto('about:blank');
+  await page.waitForTimeout(BREAK);
+  await openBackOffice(page);
+  await watchLibrary(page);
+}
+
 // Runs one Library report and returns 'complete', 'incomplete' or 'failed' (public log: name, dates, state).
 async function libraryReport(page, id, from, to, maxMin, had = true) {
   const { pull, catalog } = await libraryCode(page);
   // "<id>--<start date>" is one part (a week or a month) of a report's history: same Back Office tab, own record.
   const base = id.replace(/--\d{4}-\d{2}-\d{2}$/, ''), rep = catalog[id] || (catalog[base] && { ...catalog[base], id });
   if (!rep) fail('Report Library has no report ' + id + '.');
-  await page.waitForTimeout(REST);
+  if (libRead && libRead % GROUP === 0) await groupBreak(page); else await page.waitForTimeout(REST);
+  libRead++;
   if (Date.now() - signedAt > (60 - maxMin - 5) * 60e3) await portalSignIn(); // the session must outlast this report
   // A report that was too slow or crashed is still running in this tab: reload it, so only that report is lost.
   if (await page.evaluate(() => !!window.__fsmLib)) {
@@ -318,6 +328,7 @@ async function pullLibrary(page) {
   // Reports asked for by name are read again, saved months and weeks included.
   const ids = Object.keys(catalog).filter(id => !only.length || only.includes(id));
   log('Report Library: ' + ids.length + ' reports, ' + from + ' to ' + to + ' (heavy reports: last 7 days).');
+  if (!only.length) await groupBreak(page); // the night's Super Pull has just finished
   const tally = { complete: 0, incomplete: 0, failed: 0, unavailable: 0 };
   const saved = await (await context.request.get(PORTAL + '/api/bo')).json().then(j => j.reports || {}, () => ({}));
   for (const id of past ? [] : ids) {
@@ -363,7 +374,7 @@ async function pullLibrary(page) {
     for (const [f, t, end] of parts) {
       const pid = id + '--' + f, had = saved[pid];
       if (!only.length && had?.complete && had.from === f && had.to === end && end < day(to, -7)) continue;
-      if (process.uptime() > 300 * 60) { log('Report Library: time is up; the remaining history parts are read on the next run.'); break heavyHistory; }
+      if (process.uptime() > 280 * 60) { log('Report Library: time is up; the remaining history parts are read on the next run.'); break heavyHistory; }
       tally[await libraryReport(page, pid, f, t, 40)]++; history++;
     }
   }

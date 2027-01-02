@@ -68,7 +68,7 @@ jobs:
   pull:
     if: github.repository == 'johirulxohan9443/fsm-daily-pull'
     runs-on: ubuntu-24.04 # Playwright 1.58.2 does not support the ubuntu-latest 26.04 image
-    timeout-minutes: 350 # a Report Library run rests 90 seconds between reports: about 4 hours (GitHub stops a job at 6)
+    timeout-minutes: 350 # a Report Library run takes 20-minute breaks between groups of reports: about 4 hours (GitHub stops a job at 6)
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
