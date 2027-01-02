@@ -18,6 +18,7 @@ const publicText = t => String(t || '').split(/ for | · |: (?=[A-Z][a-z]+,)/)[0
 
 // Declared before the main block runs (top-level await reaches the library helpers first).
 let libCode = null, libStatus = '', signedAt = 0;
+const REST = 15000; // between two Library reports: one after another without a break slows the Back Office for everyone
 const browser = await chromium.launch();
 let context;
 try {
@@ -252,6 +253,7 @@ async function libraryReport(page, id, from, to, maxMin, had = true) {
   // "<id>--<start date>" is one part (a week or a month) of a report's history: same Back Office tab, own record.
   const base = id.replace(/--\d{4}-\d{2}-\d{2}$/, ''), rep = catalog[id] || (catalog[base] && { ...catalog[base], id });
   if (!rep) fail('Report Library has no report ' + id + '.');
+  await page.waitForTimeout(REST);
   if (Date.now() - signedAt > (60 - maxMin - 5) * 60e3) await portalSignIn(); // the session must outlast this report
   // A report that was too slow or crashed is still running in this tab: reload it, so only that report is lost.
   if (await page.evaluate(() => !!window.__fsmLib)) {
