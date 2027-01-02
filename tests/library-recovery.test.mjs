@@ -30,7 +30,7 @@ const server = http.createServer((q, s) => {
 }).listen(0);
 const url = 'http://localhost:' + server.address().port;
 const src = fs.readFileSync(new URL('../daily-pull.mjs', import.meta.url), 'utf8');
-const quick = src.replace(/const PORTAL = '[^']*'/, `const PORTAL = '${url}'`).replace(/const BO = '[^']*'/, `const BO = '${url}'`).replace('> maxMin * 60e3', '> maxMin * 100').replace('const REST = 90000', 'const REST = 300');
+const quick = src.replace(/const PORTAL = '[^']*'/, `const PORTAL = '${url}'`).replace(/const BO = '[^']*'/, `const BO = '${url}'`).replace('> maxMin * 60e3', '> maxMin * 100').replace('GROUP = 20, BREAK = 20 * 60e3, REST = 15000', 'GROUP = 5, BREAK = 600, REST = 300');
 assert.notEqual(quick, src);
 const file = new URL('../.library-recovery-run.mjs', import.meta.url);
 fs.writeFileSync(file, quick);
@@ -45,6 +45,7 @@ try {
   last = await run('2026-11-01', '2026-12-10');
   assert.match(last.out, /Slow: took longer than/);
   assert.match(last.out, /Reloading the Back Office/);
+  assert.equal(last.out.match(/Break of/g).length, 3, 'a break before the first group and after every 5 reports');
   assert.deepEqual(failures, ['/api/bo?failed=1&id=slow'], 'the Portal is told which report failed');
   assert.match(last.out, /Report Library done: 10 complete, 0 incomplete, 1 failed, 1 not shown/);
   assert.equal(last.code, 1, 'the run still ends red, because one report was not saved');
