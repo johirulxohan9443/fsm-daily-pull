@@ -18,7 +18,8 @@ const publicText = t => String(t || '').split(/ for | · |: (?=[A-Z][a-z]+,)/)[0
 
 // Declared before the main block runs (top-level await reaches the library helpers first).
 let libCode = null, libStatus = '', signedAt = 0;
-const REST = 15000; // between two Library reports: one after another without a break slows the Back Office for everyone
+// Rest before each report, so the night's work is spread out and light on the Back Office (finished well before 9 AM Dhaka).
+const REST = 90000, PULL_REST = 60000; // Report Library; Super Pull (the Portal session lasts one hour, so not longer)
 const browser = await chromium.launch();
 let context;
 try {
@@ -83,7 +84,9 @@ try {
     if (STOCK_HISTORY && TO >= today) fail('Stock history end must be before today; today\'s stock comes with the normal daily pull.');
     log(STOCK_HISTORY ? 'Stock history: ' + FROM + ' to ' + TO + ' (' + days + ' days, stock report only).' : DATED_SCOPE ? 'Dated pull: ' + DATED_SCOPE + ', ' + FROM + ' to ' + TO + '.' : TODAY_SALES ? 'Today\'s outlet sales only: ' + FROM : 'Date range pull: ' + FROM + ' to ' + TO + ' (' + days + ' days, sales + hourly + payments).');
   }
-  const bookmark = code.replace(anchor, anchor + 'bmv:' + JSON.stringify(x.toString(36)) + ',');
+  // The Portal's pull code rests 15 seconds between reports, for a person who is waiting; the robot has the whole night.
+  if (!code.includes('await sleep(15000)')) log('⚠ The pull code has no rest between reports.');
+  const bookmark = code.replace('await sleep(15000)', 'await sleep(' + PULL_REST + ')').replace('Resting 15 seconds', 'Resting ' + PULL_REST / 1000 + ' seconds').replace(anchor, anchor + 'bmv:' + JSON.stringify(x.toString(36)) + ',');
   await context.addInitScript(([origin, range]) => {
     if (location.origin !== origin) return;
     localStorage.setItem('fsm-autopub', '1');
@@ -360,7 +363,7 @@ async function pullLibrary(page) {
     for (const [f, t, end] of parts) {
       const pid = id + '--' + f, had = saved[pid];
       if (!only.length && had?.complete && had.from === f && had.to === end && end < day(to, -7)) continue;
-      if (process.uptime() > 240 * 60) { log('Report Library: time is up; the remaining history parts are read on the next run.'); break heavyHistory; }
+      if (process.uptime() > 300 * 60) { log('Report Library: time is up; the remaining history parts are read on the next run.'); break heavyHistory; }
       tally[await libraryReport(page, pid, f, t, 40)]++; history++;
     }
   }
