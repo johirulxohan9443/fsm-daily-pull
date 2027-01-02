@@ -30,7 +30,7 @@ const server = http.createServer((q, s) => {
 }).listen(0);
 const url = 'http://localhost:' + server.address().port;
 const src = fs.readFileSync(new URL('../daily-pull.mjs', import.meta.url), 'utf8');
-const quick = src.replace(/const PORTAL = '[^']*'/, `const PORTAL = '${url}'`).replace(/const BO = '[^']*'/, `const BO = '${url}'`).replace('> maxMin * 60e3', '> maxMin * 100');
+const quick = src.replace(/const PORTAL = '[^']*'/, `const PORTAL = '${url}'`).replace(/const BO = '[^']*'/, `const BO = '${url}'`).replace('> maxMin * 60e3', '> maxMin * 100').replace('REST = 15000', 'REST = 300');
 assert.notEqual(quick, src);
 const file = new URL('../.library-recovery-run.mjs', import.meta.url);
 fs.writeFileSync(file, quick);
